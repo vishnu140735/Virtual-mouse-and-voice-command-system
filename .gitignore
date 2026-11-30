@@ -1,0 +1,30 @@
+# Virtual Environments
+.venv/
+venv/
+env/
+
+# Python Cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+coverage.xml
+test-results*.xml
+
+# Models & Logs
+models/
+logs/
+*.log
+
+# Build & Packaging
+build/
+dist/
+*.spec
+
+# IDE
+.vscode/
+.idea/

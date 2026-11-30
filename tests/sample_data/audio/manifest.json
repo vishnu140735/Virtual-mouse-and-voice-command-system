@@ -1,0 +1,86 @@
+[
+  {
+    "file": "scroll_down.wav",
+    "mode": "command",
+    "transcript": "scroll down",
+    "expected_action": "scroll_down",
+    "expected_intent": "scroll_down",
+    "segments": [
+      [
+        0.2,
+        0.0005
+      ],
+      [
+        0.4,
+        0.45
+      ],
+      [
+        0.7,
+        0.0005
+      ]
+    ]
+  },
+  {
+    "file": "take_screenshot.wav",
+    "mode": "command",
+    "transcript": "take screenshot",
+    "expected_action": "screenshot",
+    "expected_intent": "screenshot",
+    "segments": [
+      [
+        0.2,
+        0.0005
+      ],
+      [
+        0.5,
+        0.5
+      ],
+      [
+        0.7,
+        0.0005
+      ]
+    ]
+  },
+  {
+    "file": "close_tab.wav",
+    "mode": "command",
+    "transcript": "close tab",
+    "expected_action": "close_window",
+    "expected_intent": "close_window",
+    "segments": [
+      [
+        0.2,
+        0.0005
+      ],
+      [
+        0.35,
+        0.4
+      ],
+      [
+        0.7,
+        0.0005
+      ]
+    ]
+  },
+  {
+    "file": "dictation_hello.wav",
+    "mode": "dictation",
+    "transcript": "hello from virtual mouse",
+    "expected_action": null,
+    "expected_intent": "text_insert",
+    "segments": [
+      [
+        0.2,
+        0.0005
+      ],
+      [
+        0.6,
+        0.48
+      ],
+      [
+        0.7,
+        0.0005
+      ]
+    ]
+  }
+]

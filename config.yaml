@@ -1,0 +1,279 @@
+# Virtual Mouse & Voice Control — Master Configuration
+# Edit values here rather than modifying source code.
+
+logging:
+  level: INFO
+  log_file: logs/virtual_mouse.log
+  max_bytes: 5242880
+  backup_count: 3
+
+models:
+  hand_landmarker_path: models/hand_landmarker.task
+  vosk_model_path: models/vosk-model-small-en-us-0.15
+  whisper_model_size: tiny
+  whisper_device: cpu
+  whisper_compute_type: int8
+  whisper_language: en
+  whisper_cache_dir: models/whisper
+
+vision:
+  camera_index: 0
+  frame_width: 640
+  frame_height: 480
+  mirror: true
+  min_detection_confidence: 0.7
+  min_tracking_confidence: 0.7
+  base_pinch_ratio: 0.35
+  base_two_finger_ratio: 0.38
+  drag_hold_sec: 0.35
+  min_gesture_confidence: 0.60
+  frame_margin: 0.15
+  activate_hold_sec: 0.5
+  deactivate_hold_sec: 0.5
+  click_cooldown_sec: 0.35
+  cursor_smoothing: 0.35
+  cursor_deadzone_px: 3
+  adaptive_1euro: true
+  one_euro_min_cutoff: 1.2
+  one_euro_beta: 0.015
+  pinch_stabilize: true
+  reconnect_after_failures: 15
+  reconnect_interval_sec: 2.0
+
+audio:
+  enabled: true
+  sample_rate: 16000
+  channels: 1
+  block_ms: 20
+  device: null
+  vad:
+    frame_ms: 20
+    speech_threshold_factor: 2.8
+    noise_adapt_rate: 0.02
+    min_speech_frames: 6
+    max_silence_frames: 25
+    min_noise_floor: 0.0003
+  command_timeout_sec: 8.0
+  dictation_timeout_sec: 20.0
+  min_command_confidence: 0.60
+  min_dictation_confidence: 0.40
+  mode_triggers:
+    command:
+      - command mode
+      - command
+      - hey mouse
+    dictation:
+      - type mode
+      - dictation mode
+      - start typing
+      - type
+    idle:
+      - stop listening
+      - sleep
+      - pause mouse
+      - idle
+  command_grammar:
+    - phrase: scroll up
+      action: scroll_up
+      args: {}
+    - phrase: scroll down
+      action: scroll_down
+      args: {}
+    - phrase: scroll left
+      action: scroll_left
+      args: {}
+    - phrase: scroll right
+      action: scroll_right
+      args: {}
+    - phrase: go up
+      action: scroll_up
+      args: {}
+    - phrase: go down
+      action: scroll_down
+      args: {}
+    - phrase: close window
+      action: close_window
+      args: {}
+    - phrase: close tab
+      action: close_window
+      args:
+        target: tab
+    - phrase: close
+      action: close_window
+      args: {}
+    - phrase: minimize
+      action: minimize
+      args: {}
+    - phrase: maximize
+      action: maximize
+      args: {}
+    - phrase: next tab
+      action: switch_tab
+      args:
+        direction: next
+    - phrase: previous tab
+      action: switch_tab
+      args:
+        direction: prev
+    - phrase: new tab
+      action: new_tab
+      args: {}
+    - phrase: take screenshot
+      action: screenshot
+      args: {}
+    - phrase: screenshot
+      action: screenshot
+      args: {}
+    - phrase: undo
+      action: undo
+      args: {}
+    - phrase: redo
+      action: redo
+      args: {}
+    - phrase: copy
+      action: copy
+      args: {}
+    - phrase: paste
+      action: paste
+      args: {}
+    - phrase: cut
+      action: cut
+      args: {}
+    - phrase: select all
+      action: select_all
+      args: {}
+    - phrase: volume up
+      action: volume_up
+      args: {}
+    - phrase: volume down
+      action: volume_down
+      args: {}
+    - phrase: mute
+      action: mute
+      args: {}
+    - phrase: play pause
+      action: play_pause
+      args: {}
+    - phrase: play
+      action: play_pause
+      args: {}
+    - phrase: pause
+      action: play_pause
+      args: {}
+    - phrase: send it
+      action: send
+      args: {}
+    - phrase: send
+      action: send
+      args: {}
+    - phrase: delete that
+      action: delete
+      args: {}
+    - phrase: delete
+      action: delete
+      args: {}
+
+fusion:
+  audio_command_suppression_sec: 0.20
+
+app_control:
+  scroll_speed_factor: 1.0
+  confirm_timeout_sec: 4.0
+  always_confirm_actions:
+    - close_window
+    - send
+    - delete
+  confirm_phrases:
+    - "yes"
+    - "confirm"
+    - "do it"
+    - "proceed"
+    - "ok"
+    - "yeah"
+    - "yep"
+  cancel_phrases:
+    - "no"
+    - "cancel"
+    - "stop"
+    - "abort"
+    - "nope"
+    - "never mind"
+  profiles:
+    browser:
+      pattern: "chrome|msedge|brave|firefox|opera"
+      name: Browser
+      scroll_lines: 5
+      requires_confirm: []
+      supports_direct_type: true
+      shortcuts:
+        close_window: ["ctrl", "w"]
+        new_tab: ["ctrl", "t"]
+        switch_tab_next: ["ctrl", "tab"]
+        switch_tab_prev: ["ctrl", "shift", "tab"]
+        reload: ["ctrl", "r"]
+        address_bar: ["ctrl", "l"]
+    vscode:
+      pattern: "code|code - insiders"
+      name: VS Code
+      scroll_lines: 4
+      requires_confirm: []
+      supports_direct_type: true
+      shortcuts:
+        undo: ["ctrl", "z"]
+        redo: ["ctrl", "shift", "z"]
+        close_window: ["ctrl", "w"]
+        new_tab: ["ctrl", "n"]
+        command_palette: ["ctrl", "shift", "p"]
+        terminal: ["ctrl", "grave"]
+        save: ["ctrl", "s"]
+    editor:
+      pattern: "notepad|wordpad|gedit"
+      name: Text Editor
+      scroll_lines: 3
+      requires_confirm: ["close_window"]
+      supports_direct_type: true
+      shortcuts:
+        close_window: ["alt", "f4"]
+        new_tab: ["ctrl", "n"]
+        save: ["ctrl", "s"]
+    media:
+      pattern: "vlc|wmplayer|spotify|mpc|mpv"
+      name: Media Player
+      scroll_lines: 2
+      requires_confirm: ["close_window"]
+      supports_direct_type: false
+      shortcuts:
+        play_pause: ["space"]
+        volume_up: ["ctrl", "up"]
+        volume_down: ["ctrl", "down"]
+        mute: ["ctrl", "m"]
+        close_window: ["alt", "f4"]
+    explorer:
+      pattern: "explorer"
+      name: File Explorer
+      scroll_lines: 3
+      requires_confirm: ["close_window", "delete"]
+      supports_direct_type: false
+      shortcuts:
+        close_window: ["ctrl", "w"]
+        new_tab: ["ctrl", "t"]
+        delete: ["delete"]
+
+hotkeys:
+  quit_keys: ["q", "esc"]
+
+evaluation:
+  enabled: true
+  log_path: logs/eval.jsonl
+
+display:
+  show_debug_window: true
+  show_hud: true
+  hud_opacity: 0.88
+  hud_position: top-right
+  audio_feedback: true
+
+deployment:
+  autostart_on_login: false
+  check_updates_on_startup: true
+  github_repo: "vishnu140735/Virtual-mouse-and-voice-command-system"

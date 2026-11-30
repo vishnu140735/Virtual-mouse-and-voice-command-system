@@ -1,0 +1,86 @@
+# ──────────────────────────────────────────────────────────────────────────
+# Release Pipeline — triggered by pushing a version tag (e.g. v1.0.0)
+# Builds the EXE, zips it, and creates a GitHub Release with assets.
+# ──────────────────────────────────────────────────────────────────────────
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+env:
+  PYTHON_VERSION: "3.10"
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: windows-latest
+
+    permissions:
+      contents: write   # needed to create GitHub Release
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies + PyInstaller
+        run: |
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Run tests (gate before release)
+        run: python -m pytest tests/ -v --tb=short
+
+      - name: Build executable
+        run: python scripts/build.py
+
+      - name: Zip release artifact
+        run: |
+          $version = "${{ github.ref_name }}"
+          Compress-Archive -Path "dist\VirtualMouse\*" `
+            -DestinationPath "dist\VirtualMouse-$version-windows.zip"
+
+      - name: Extract changelog for this tag
+        id: changelog
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $content = Get-Content CHANGELOG.md -Raw -ErrorAction SilentlyContinue
+          if (-not $content) { $content = "Release $tag" }
+          "notes=$content" >> $env:GITHUB_OUTPUT
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Virtual Mouse ${{ github.ref_name }}"
+          body: |
+            ## Virtual Mouse ${{ github.ref_name }}
+
+            ### Installation
+            1. Download `VirtualMouse-${{ github.ref_name }}-windows.zip`
+            2. Extract and run `VirtualMouse.exe`
+            3. On first run the app downloads AI models (~60 MB) automatically
+
+            ### Requirements
+            - Windows 10/11 (64-bit)
+            - Webcam
+            - Microphone (optional — for voice commands)
+
+            ### Gesture Quick Reference
+            | Gesture | Action |
+            |---|---|
+            | ✋ Open palm (hold 0.5 s) | Activate |
+            | ✊ Fist (hold 0.5 s) | Deactivate |
+            | ☝️ Index finger | Move cursor |
+            | 👌 Thumb–Index pinch | Left click |
+            | ✌️ Index + Middle | Right click |
+            | 👌 Pinch hold (0.35 s) | Drag |
+
+          files: dist/VirtualMouse-${{ github.ref_name }}-windows.zip
+          draft: false
+          prerelease: ${{ contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') }}

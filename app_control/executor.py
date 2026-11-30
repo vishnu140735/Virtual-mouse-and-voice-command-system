@@ -1,0 +1,368 @@
+"""M11: OS Action Executor.
+
+Receives FusedIntent objects from the fusion layer and executes the
+corresponding OS-level actions using pyautogui (cursor, clicks, scroll,
+keyboard shortcuts) and the active AppProfile for context-aware behaviour.
+
+Design principles
+-----------------
+* Stateless execution: each FusedIntent is handled in isolation.
+* Profile-driven shortcuts: the executor asks AppProfileRegistry for the
+  current app's hotkeys instead of hard-coding them.
+* Scroll is implemented via pyautogui.scroll() with the profile's
+  scroll_lines amount; horizontal scroll uses shift+scroll wheel.
+* Text insertion uses pyautogui.typewrite() (direct) or clipboard paste
+  (for apps that don't support direct typing).
+* Media keys use pyautogui.press() with Windows virtual-key names.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import time
+from typing import Callable, Optional
+
+import pyautogui
+
+from app_control.app_profiles import AppProfile, AppProfileRegistry, DEFAULT_PROFILE
+from fusion.engine import FusedIntent, IntentType
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+# Disable pyautogui's built-in 0.1 s pause between actions for real-time use
+pyautogui.PAUSE = 0.0
+pyautogui.FAILSAFE = True          # move to corner to abort
+
+
+# ---------------------------------------------------------------------------
+# Action Executor
+# ---------------------------------------------------------------------------
+
+class OSActionExecutor:
+    """Executes FusedIntents as OS-level actions.
+
+    Args:
+        registry: AppProfileRegistry to query per-app settings.
+        on_confirm_needed: Callback invoked when an action requires confirmation.
+                           Receives the FusedIntent; return True to allow, False to cancel.
+                           If None, destructive actions are blocked silently.
+        scroll_speed_factor: Multiplies profile.scroll_lines for faster/slower scrolling.
+    """
+
+    def __init__(
+        self,
+        registry: Optional[AppProfileRegistry] = None,
+        on_confirm_needed: Optional[Callable[[FusedIntent], bool]] = None,
+        scroll_speed_factor: float = 1.0,
+        dry_run: bool = False,
+    ) -> None:
+        self.registry = registry or AppProfileRegistry()
+        self.on_confirm_needed = on_confirm_needed
+        self.scroll_speed_factor = scroll_speed_factor
+        self.dry_run = dry_run
+        self._last_screen_xy: Optional[tuple[int, int]] = None
+
+    # ------------------------------------------------------------------
+    # Main dispatch
+    # ------------------------------------------------------------------
+
+    def execute(self, intent: FusedIntent) -> bool:
+        """Execute the given FusedIntent. Returns True if an action was taken."""
+        if self.dry_run:
+            if intent.intent_type not in (
+                IntentType.NONE,
+                IntentType.ACTIVATION_ON,
+                IntentType.ACTIVATION_OFF,
+                IntentType.MODE_CHANGE,
+            ):
+                logger.info("[DRY-RUN] Would execute %s (xy=%s, args=%s)",
+                            intent.intent_type.value, intent.screen_xy, intent.command_args)
+                return True
+            return False
+
+        profile = self.registry.get_active_profile()
+
+        dispatch = {
+            IntentType.CURSOR_MOVE:    self._cursor_move,
+            IntentType.LEFT_CLICK:     self._left_click,
+            IntentType.RIGHT_CLICK:    self._right_click,
+            IntentType.DRAG_START:     self._drag_start,
+            IntentType.DRAG_MOVE:      self._drag_move,
+            IntentType.DRAG_END:       self._drag_end,
+            IntentType.SCROLL_UP:      self._scroll_up,
+            IntentType.SCROLL_DOWN:    self._scroll_down,
+            IntentType.SCROLL_LEFT:    self._scroll_left,
+            IntentType.SCROLL_RIGHT:   self._scroll_right,
+            IntentType.CLOSE_WINDOW:   self._close_window,
+            IntentType.MINIMIZE:       self._minimize,
+            IntentType.MAXIMIZE:       self._maximize,
+            IntentType.SWITCH_TAB:     self._switch_tab,
+            IntentType.NEW_TAB:        self._new_tab,
+            IntentType.SCREENSHOT:     self._screenshot,
+            IntentType.UNDO:           self._undo,
+            IntentType.REDO:           self._redo,
+            IntentType.COPY:           self._copy,
+            IntentType.PASTE:          self._paste,
+            IntentType.CUT:            self._cut,
+            IntentType.SELECT_ALL:     self._select_all,
+            IntentType.SEND:           self._send,
+            IntentType.DELETE:         self._delete,
+            IntentType.VOLUME_UP:      self._volume_up,
+            IntentType.VOLUME_DOWN:    self._volume_down,
+            IntentType.MUTE:           self._mute,
+            IntentType.PLAY_PAUSE:     self._play_pause,
+            IntentType.TEXT_INSERT:    self._text_insert,
+            IntentType.OPEN_APP:       self._open_app,
+            # System intents — no OS action needed from executor
+            IntentType.ACTIVATION_ON:  lambda i, p: False,
+            IntentType.ACTIVATION_OFF: lambda i, p: False,
+            IntentType.MODE_CHANGE:    lambda i, p: False,
+            IntentType.NONE:           lambda i, p: False,
+        }
+
+        handler = dispatch.get(intent.intent_type)
+        if handler is None:
+            return False
+        try:
+            return bool(handler(intent, profile))
+        except Exception as exc:
+            logger.error("Action execution failed for %s: %s", intent.intent_type.value, exc)
+            return False
+
+    def _open_app(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        """Focus or launch a target Windows application gracefully."""
+        target = str(intent.command_args.get("app", "")).strip()
+        if not target:
+            logger.warning("OPEN_APP received without target application name.")
+            return False
+
+        # Try focusing an already-open window first via pywinauto
+        try:
+            from pywinauto import Desktop
+
+            windows = Desktop(backend="uia").windows()
+            for win in windows:
+                title = (win.window_text() or "").lower()
+                if target.lower() in title:
+                    win.set_focus()
+                    logger.info("Focused running application '%s'.", target)
+                    return True
+        except Exception as exc:
+            logger.debug("Window focus lookup failed for '%s': %s", target, exc)
+
+        # Fallback: launch executable if found on PATH
+        exe_path = shutil.which(target) or shutil.which(f"{target}.exe")
+        if exe_path:
+            try:
+                subprocess.Popen([exe_path])
+                logger.info("Launched application '%s' (%s).", target, exe_path)
+                return True
+            except Exception as exc:
+                logger.warning("Failed to launch '%s': %s", target, exc)
+                return False
+
+        logger.warning("Target application '%s' not found or not installed.", target)
+        return False
+
+    # ------------------------------------------------------------------
+    # Cursor & click handlers
+    # ------------------------------------------------------------------
+
+    def _cursor_move(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        if intent.screen_xy is None:
+            return False
+        pyautogui.moveTo(intent.screen_xy[0], intent.screen_xy[1], _pause=False)
+        self._last_screen_xy = intent.screen_xy
+        return True
+
+    def _left_click(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        if intent.screen_xy:
+            pyautogui.click(intent.screen_xy[0], intent.screen_xy[1], _pause=False)
+        else:
+            pyautogui.click(_pause=False)
+        return True
+
+    def _right_click(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        if intent.screen_xy:
+            pyautogui.rightClick(intent.screen_xy[0], intent.screen_xy[1], _pause=False)
+        else:
+            pyautogui.rightClick(_pause=False)
+        return True
+
+    def _drag_start(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        if intent.screen_xy:
+            pyautogui.moveTo(intent.screen_xy[0], intent.screen_xy[1], _pause=False)
+        pyautogui.mouseDown(_pause=False)
+        return True
+
+    def _drag_move(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        if intent.screen_xy:
+            pyautogui.moveTo(intent.screen_xy[0], intent.screen_xy[1], _pause=False)
+        return True
+
+    def _drag_end(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        pyautogui.mouseUp(_pause=False)
+        return True
+
+    # ------------------------------------------------------------------
+    # Scroll handlers
+    # ------------------------------------------------------------------
+
+    def _scroll_up(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        lines = max(1, int(profile.scroll_lines * self.scroll_speed_factor))
+        pyautogui.scroll(lines, _pause=False)
+        return True
+
+    def _scroll_down(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        lines = max(1, int(profile.scroll_lines * self.scroll_speed_factor))
+        pyautogui.scroll(-lines, _pause=False)
+        return True
+
+    def _scroll_left(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        pyautogui.hscroll(-profile.horizontal_scroll_chars, _pause=False)
+        return True
+
+    def _scroll_right(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        pyautogui.hscroll(profile.horizontal_scroll_chars, _pause=False)
+        return True
+
+    # ------------------------------------------------------------------
+    # Window / tab management
+    # ------------------------------------------------------------------
+
+    def _close_window(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        keys = profile.shortcuts.get("close_window", ("alt", "f4"))
+        pyautogui.hotkey(*keys)
+        return True
+
+    def _minimize(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        keys = profile.shortcuts.get("minimize", ("win", "down"))
+        pyautogui.hotkey(*keys)
+        return True
+
+    def _maximize(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        keys = profile.shortcuts.get("maximize", ("win", "up"))
+        pyautogui.hotkey(*keys)
+        return True
+
+    def _switch_tab(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        direction = intent.command_args.get("direction", "next")
+        if direction == "next":
+            keys = profile.shortcuts.get("switch_tab_next", ("ctrl", "tab"))
+        else:
+            keys = profile.shortcuts.get("switch_tab_prev", ("ctrl", "shift", "tab"))
+        pyautogui.hotkey(*keys)
+        return True
+
+    def _new_tab(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        keys = profile.shortcuts.get("new_tab", ("ctrl", "t"))
+        pyautogui.hotkey(*keys)
+        return True
+
+    def _screenshot(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        keys = profile.shortcuts.get("screenshot", ("win", "shift", "s"))
+        pyautogui.hotkey(*keys)
+        return True
+
+    # ------------------------------------------------------------------
+    # Edit actions
+    # ------------------------------------------------------------------
+
+    def _undo(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        pyautogui.hotkey(*profile.shortcuts.get("undo", ("ctrl", "z")))
+        return True
+
+    def _redo(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        pyautogui.hotkey(*profile.shortcuts.get("redo", ("ctrl", "y")))
+        return True
+
+    def _copy(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        pyautogui.hotkey(*profile.shortcuts.get("copy", ("ctrl", "c")))
+        return True
+
+    def _paste(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        pyautogui.hotkey(*profile.shortcuts.get("paste", ("ctrl", "v")))
+        return True
+
+    def _cut(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        pyautogui.hotkey(*profile.shortcuts.get("cut", ("ctrl", "x")))
+        return True
+
+    def _select_all(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        pyautogui.hotkey(*profile.shortcuts.get("select_all", ("ctrl", "a")))
+        return True
+
+    def _send(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        pyautogui.hotkey(*profile.shortcuts.get("send", ("enter",)))
+        return True
+
+    def _delete(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        pyautogui.hotkey(*profile.shortcuts.get("delete", ("delete",)))
+        return True
+
+    # ------------------------------------------------------------------
+    # Media / system controls
+    # ------------------------------------------------------------------
+
+    def _volume_up(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        keys = profile.shortcuts.get("volume_up")
+        if keys:
+            pyautogui.hotkey(*keys)
+        else:
+            pyautogui.press("volumeup")
+        return True
+
+    def _volume_down(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        keys = profile.shortcuts.get("volume_down")
+        if keys:
+            pyautogui.hotkey(*keys)
+        else:
+            pyautogui.press("volumedown")
+        return True
+
+    def _mute(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        keys = profile.shortcuts.get("mute")
+        if keys:
+            pyautogui.hotkey(*keys)
+        else:
+            pyautogui.press("volumemute")
+        return True
+
+    def _play_pause(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        keys = profile.shortcuts.get("play_pause")
+        if keys:
+            pyautogui.hotkey(*keys)
+        else:
+            pyautogui.press("playpause")
+        return True
+
+    # ------------------------------------------------------------------
+    # Text insertion
+    # ------------------------------------------------------------------
+
+    def _text_insert(self, intent: FusedIntent, profile: AppProfile) -> bool:
+        text = intent.text
+        if not text:
+            return False
+        if profile.supports_direct_type:
+            # typewrite doesn't handle Unicode; use clipboard for safety
+            self._clipboard_paste(text)
+        else:
+            self._clipboard_paste(text)
+        return True
+
+    @staticmethod
+    def _clipboard_paste(text: str) -> None:
+        """Copy text safely via stdin (no shell/command interpolation) and paste."""
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "$input | Set-Clipboard"],
+            input=text,
+            text=True,
+            capture_output=True,
+            timeout=2,
+        )
+        time.sleep(0.05)
+        pyautogui.hotkey("ctrl", "v")

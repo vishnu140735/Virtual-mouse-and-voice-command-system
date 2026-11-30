@@ -1,0 +1,103 @@
+# ──────────────────────────────────────────────────────────────────────────
+# CI Pipeline — Lint → Test (Python 3.10 & 3.11) + Coverage → Build EXE
+# Triggers on every push/PR to main and develop branches.
+# ──────────────────────────────────────────────────────────────────────────
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  # ── 1. Lint ──────────────────────────────────────────────────────────────
+  lint:
+    name: Lint (flake8)
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Install lint tools
+        run: pip install flake8
+
+      - name: Flake8 lint
+        run: >
+          flake8 vision audio fusion app_control app_ui evaluation utils main.py
+          --max-line-length=100
+          --extend-ignore=E203,W503,E501
+
+  # ── 2. Test (Python 3.10 / 3.11 matrix + coverage) ──────────────────────
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run unit, integration, and smoke tests with coverage
+        run: >
+          python -m pytest tests/ -v --tb=short
+          --cov=vision --cov=audio --cov=fusion --cov=app_control
+          --cov=evaluation --cov=utils --cov=main
+          --cov-report=term-missing --cov-report=xml
+          --junitxml=test-results-${{ matrix.python-version }}.xml
+
+      - name: Upload test & coverage artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results-py${{ matrix.python-version }}
+          path: |
+            test-results-${{ matrix.python-version }}.xml
+            coverage.xml
+
+  # ── 3. Build EXE ─────────────────────────────────────────────────────────
+  build:
+    name: Build Windows EXE
+    runs-on: windows-latest
+    needs: [lint, test]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Install dependencies + PyInstaller
+        run: |
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Build executable
+        run: python scripts/build.py
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VirtualMouse-windows-${{ github.sha }}
+          path: dist\VirtualMouse\
+          retention-days: 30
