@@ -531,7 +531,12 @@ def _run_bento_ui_mode(
                         IntentType.ACTIVATION_ON,
                         IntentType.ACTIVATION_OFF,
                     ):
-                        dashboard.push_event(f"{intent.source.value}: {intent.intent_type.value}")
+                        if intent.raw_transcript:
+                            dashboard.push_event(
+                                f"{intent.source.value}: {intent.intent_type.value} ({intent.raw_transcript})"
+                            )
+                        else:
+                            dashboard.push_event(f"{intent.source.value}: {intent.intent_type.value}")
                 frame = coordinator.get_last_frame()
                 if frame is not None:
                     dashboard.push_frame(frame)

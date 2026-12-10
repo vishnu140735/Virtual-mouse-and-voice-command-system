@@ -18,8 +18,10 @@ Design principles
 
 from __future__ import annotations
 
+import ctypes
 import shutil
 import subprocess
+import sys
 import time
 from typing import Callable, Optional
 
@@ -355,14 +357,67 @@ class OSActionExecutor:
         return True
 
     @staticmethod
-    def _clipboard_paste(text: str) -> None:
-        """Copy text safely via stdin (no shell/command interpolation) and paste."""
-        subprocess.run(
-            ["powershell", "-NoProfile", "-Command", "$input | Set-Clipboard"],
-            input=text,
-            text=True,
-            capture_output=True,
-            timeout=2,
-        )
+    def _set_windows_clipboard(text: str) -> bool:
+        """Copy Unicode text to the Windows clipboard via Win32 API without subprocess lag."""
+        CF_UNICODETEXT = 13
+        GMEM_MOVEABLE = 0x0002
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+
+        kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalUnlock.restype = ctypes.c_bool
+        kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalFree.restype = ctypes.c_void_p
+        user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        user32.OpenClipboard.restype = ctypes.c_bool
+        user32.EmptyClipboard.restype = ctypes.c_bool
+        user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+        user32.SetClipboardData.restype = ctypes.c_void_p
+        user32.CloseClipboard.restype = ctypes.c_bool
+
+        encoded = (text + "\0").encode("utf-16-le")
+        h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(encoded))
+        if not h_mem:
+            return False
+        ptr = kernel32.GlobalLock(h_mem)
+        if not ptr:
+            kernel32.GlobalFree(h_mem)
+            return False
+        ctypes.memmove(ptr, encoded, len(encoded))
+        kernel32.GlobalUnlock(h_mem)
+
+        if not user32.OpenClipboard(None):
+            kernel32.GlobalFree(h_mem)
+            return False
+        try:
+            user32.EmptyClipboard()
+            if not user32.SetClipboardData(CF_UNICODETEXT, h_mem):
+                kernel32.GlobalFree(h_mem)
+                return False
+            return True
+        finally:
+            user32.CloseClipboard()
+
+    @classmethod
+    def _clipboard_paste(cls, text: str) -> None:
+        """Copy text safely to clipboard and paste without shell interpolation."""
+        copied = False
+        if sys.platform == "win32":
+            try:
+                copied = cls._set_windows_clipboard(text)
+            except Exception as exc:
+                logger.debug("Win32 clipboard copy failed (%s); falling back.", exc)
+        if not copied:
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "$input | Set-Clipboard"],
+                input=text,
+                text=True,
+                capture_output=True,
+                timeout=5,
+            )
         time.sleep(0.05)
         pyautogui.hotkey("ctrl", "v")

@@ -449,6 +449,7 @@ class ThreadCoordinator:
         while not self._stop_event.is_set():
             try:
                 self._mode_ctrl.tick()
+                self._drain_dictation_results()
 
                 segment = self._vad_pipeline.get_segment(timeout=0.05)
                 if segment is None:
@@ -458,37 +459,68 @@ class ThreadCoordinator:
                 t0 = time.monotonic()
 
                 if mode == AudioMode.COMMAND:
+                    self._mode_ctrl.touch()
                     cmd_intent = self._intent_parser.parse(segment)
+                    if cmd_intent.raw_text:
+                        logger.info(
+                            "Voice command heard: %r -> %s",
+                            cmd_intent.raw_text,
+                            cmd_intent.action.value,
+                        )
                     if not self.gate.process_voice_input(cmd_intent.raw_text):
                         if not self._mode_ctrl.process_transcript(cmd_intent.raw_text):
                             fused = self._fusion.process_audio_command(cmd_intent)
                             self._emit(fused, t0)
 
                 elif mode == AudioMode.DICTATION:
+                    self._mode_ctrl.touch()
                     self._dictation_engine.enqueue(segment)
-                    result = self._dictation_engine.get_result(timeout=0.5)
-                    if result:
-                        if result.confidence < self.config.min_dictation_confidence:
-                            logger.debug(
-                                "Low-confidence dictation dropped (%.2f < %.2f).",
-                                result.confidence,
-                                self.config.min_dictation_confidence,
-                            )
-                            continue
-                        if not self.gate.process_voice_input(result.text):
-                            if not self._mode_ctrl.process_transcript(result.text):
-                                fused = self._fusion.process_dictation(
-                                    result.text, confidence=result.confidence
-                                )
-                                self._emit(fused, t0)
+                    result = self._dictation_engine.get_result(timeout=0.2)
+                    if result is not None:
+                        self._handle_dictation_result(result, t0)
 
                 else:
-                    self._mode_ctrl.process_transcript(
-                        self._intent_parser.transcribe(segment)
-                    )
+                    transcript = self._intent_parser.transcribe(segment)
+                    if transcript:
+                        logger.info("Voice idle heard: %r", transcript)
+                    if not self.gate.process_voice_input(transcript):
+                        self._mode_ctrl.process_transcript(transcript)
             except Exception as exc:
                 logger.error("Unexpected error in audio loop: %s", exc, exc_info=True)
                 time.sleep(0.1)
+
+    def _drain_dictation_results(self) -> None:
+        """Process any completed async dictation results without blocking VAD."""
+        while True:
+            result = self._dictation_engine.get_result(timeout=0.0)
+            if result is None:
+                break
+            self._handle_dictation_result(result, time.monotonic())
+
+    def _handle_dictation_result(self, result, t0: float) -> None:
+        if not result or not getattr(result, "text", None) or not result.text.strip():
+            return
+        if self._mode_ctrl.mode != AudioMode.DICTATION:
+            return
+        if result.confidence < self.config.min_dictation_confidence:
+            logger.info(
+                "Low-confidence dictation dropped (%.2f < %.2f): %r",
+                result.confidence,
+                self.config.min_dictation_confidence,
+                result.text,
+            )
+            return
+        logger.info(
+            "Voice dictation heard: %r (conf=%.2f)",
+            result.text,
+            result.confidence,
+        )
+        if not self.gate.process_voice_input(result.text):
+            if not self._mode_ctrl.process_transcript(result.text):
+                fused = self._fusion.process_dictation(
+                    result.text, confidence=result.confidence
+                )
+                self._emit(fused, t0)
 
     # ------------------------------------------------------------------
     # Helpers

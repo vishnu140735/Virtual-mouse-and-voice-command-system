@@ -90,3 +90,128 @@ def test_dictation_resolves_appdata_whisper_fallback(tmp_path):
             str(tmp_path / "missing_local_whisper"), "tiny"
         )
     assert resolved == str(alt_dir)
+
+
+def test_coordinator_drains_delayed_dictation_results():
+    import numpy as np
+    from audio.capture_vad import SpeechSegment
+    from audio.dictation import DictationResult
+    from audio.mode_controller import AudioMode
+
+    cfg = SystemConfig(enable_evaluation=False, enable_vision=False, enable_audio=True)
+    coord = ThreadCoordinator(cfg)
+    coord._mode_ctrl.set_mode(AudioMode.DICTATION, reason="test")
+
+    seg = SpeechSegment(
+        samples=np.zeros(1600, dtype=np.float32),
+        sample_rate=16000,
+        start_time=0.0,
+        end_time=0.1,
+    )
+    delayed = DictationResult(
+        text="hello virtual mouse",
+        language="en",
+        confidence=0.65,
+        duration_sec=0.5,
+        segment_id=1,
+    )
+    # First get_segment returns seg, subsequent calls wait until stop_event is set
+    calls = {"seg": 0, "res": 0}
+
+    def fake_get_segment(timeout=0.05):
+        calls["seg"] += 1
+        if calls["seg"] == 1:
+            return seg
+        if calls["seg"] >= 3:
+            coord._stop_event.set()
+        return None
+
+    def fake_get_result(timeout=0.0):
+        calls["res"] += 1
+        # Simulate slower-than-0.2s Whisper inference: available only on tick 2 drain
+        if calls["res"] == 3:
+            return delayed
+        return None
+
+    coord._vad_pipeline.get_segment = fake_get_segment
+    coord._dictation_engine.enqueue = MagicMock()
+    coord._dictation_engine.get_result = fake_get_result
+
+    coord._audio_loop()
+    intents = []
+    while (item := coord.get_intent(timeout=0.05)) is not None:
+        intents.append(item)
+    text_intents = [i for i in intents if i.intent_type == IntentType.TEXT_INSERT]
+    assert len(text_intents) == 1
+    assert text_intents[0].text == "hello virtual mouse"
+
+
+def test_idle_mode_voice_can_confirm_pending_gate():
+    import numpy as np
+    from audio.capture_vad import SpeechSegment
+    from audio.mode_controller import AudioMode
+
+    cfg = SystemConfig(enable_evaluation=False, enable_vision=False, enable_audio=True, dry_run=True)
+    coord = ThreadCoordinator(cfg)
+    assert coord._mode_ctrl.mode == AudioMode.IDLE
+
+    coord.gate.handle(FusedIntent(intent_type=IntentType.CLOSE_WINDOW, source=IntentSource.AUDIO))
+    assert coord.gate.state == GateState.PENDING
+
+    seg = SpeechSegment(
+        samples=np.zeros(1600, dtype=np.float32),
+        sample_rate=16000,
+        start_time=0.0,
+        end_time=0.1,
+    )
+
+    def fake_get_segment(timeout=0.05):
+        coord._stop_event.set()
+        return seg
+
+    coord._vad_pipeline.get_segment = fake_get_segment
+    coord._intent_parser.transcribe = MagicMock(return_value="yes")
+
+    coord._audio_loop()
+    assert coord.gate.state == GateState.CONFIRMED
+
+
+def test_dictation_logprob_exp_confidence():
+    import numpy as np
+    from types import SimpleNamespace
+    from audio.capture_vad import SpeechSegment
+
+    engine = DictationEngine()
+    engine._load_attempted = True
+    fake_seg = SimpleNamespace(text="hello there", avg_logprob=-0.6)
+    fake_model = MagicMock()
+    fake_model.transcribe.return_value = ([fake_seg], SimpleNamespace(language="en"))
+    engine._model = fake_model
+
+    seg = SpeechSegment(
+        samples=np.zeros(1600, dtype=np.float32),
+        sample_rate=16000,
+        start_time=0.0,
+        end_time=0.1,
+    )
+    res = engine.transcribe_segment(seg)
+    assert res.text == "hello there"
+    assert res.confidence > 0.5
+
+
+def test_windows_clipboard_paste_uses_win32_helper():
+    from app_control.executor import OSActionExecutor
+
+    reg = MagicMock(spec=AppProfileRegistry)
+    reg.get_active_profile.return_value = DEFAULT_PROFILE
+    executor = OSActionExecutor(registry=reg)
+
+    with patch.object(OSActionExecutor, "_set_windows_clipboard", return_value=True) as mock_clip, \
+         patch("app_control.executor.sys.platform", "win32"), \
+         patch("pyautogui.hotkey") as mock_hk:
+        ok = executor.execute(
+            FusedIntent(intent_type=IntentType.TEXT_INSERT, source=IntentSource.AUDIO, text="hello")
+        )
+    assert ok is True
+    mock_clip.assert_called_once_with("hello")
+    mock_hk.assert_called_once_with("ctrl", "v")

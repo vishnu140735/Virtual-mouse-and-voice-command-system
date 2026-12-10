@@ -12,6 +12,7 @@ the main event loop. Results are pushed onto a callback or queue.
 
 from __future__ import annotations
 
+import math
 import os
 import queue
 import tempfile
@@ -187,10 +188,10 @@ class DictationEngine:
                     log_probs.append(seg.avg_logprob)
 
             full_text = " ".join(texts).strip()
-            # Convert avg log-prob (typically -0.2 to -1.0) to [0, 1] confidence
+            # Convert avg log-prob to probability in [0, 1]
             if log_probs:
                 avg_lp = sum(log_probs) / len(log_probs)
-                confidence = float(np.clip(1.0 + avg_lp, 0.0, 1.0))
+                confidence = float(np.clip(math.exp(avg_lp), 0.0, 1.0))
             else:
                 confidence = 0.0
 
