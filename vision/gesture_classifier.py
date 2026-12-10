@@ -80,8 +80,8 @@ class AdaptiveGestureClassifier:
         base_two_finger_ratio: float = 0.38,
         drag_hold_sec: float = 0.35,
         min_confidence: float = 0.60,
-        scroll_motion_thresh: float = 0.015,
-        volume_motion_thresh: float = 0.015,
+        scroll_motion_thresh: float = 0.022,
+        volume_motion_thresh: float = 0.020,
         sklearn_model: Optional[RandomForestClassifier] = None,
     ) -> None:
         self.base_pinch_ratio = base_pinch_ratio
@@ -96,6 +96,7 @@ class AdaptiveGestureClassifier:
         self._prev_time: Optional[float] = None
         self._pinch_start_time: Optional[float] = None
         self._prev_scroll_y: Optional[float] = None
+        self._scroll_lost_frames: int = 0
         self._prev_volume_y: Optional[float] = None
 
     def compute_adaptive_thresholds(
@@ -179,18 +180,21 @@ class AdaptiveGestureClassifier:
         if extended_count == 5:
             self._pinch_start_time = None
             self._prev_scroll_y = None
+            self._scroll_lost_frames = 0
             self._prev_volume_y = None
             return GesturePrediction(GestureType.OPEN_PALM, 0.95, pointer_xy, features)
 
         if extended_count == 0:
             self._pinch_start_time = None
             self._prev_scroll_y = None
+            self._scroll_lost_frames = 0
             self._prev_volume_y = None
             return GesturePrediction(GestureType.FIST, 0.95, pointer_xy, features)
 
         # 2. Thumb-Index Pinch -> Left Click or Drag (if held)
         if thumb_index_ratio < pinch_thresh and not fingers["ring"] and not fingers["pinky"]:
             self._prev_scroll_y = None
+            self._scroll_lost_frames = 0
             self._prev_volume_y = None
             if self._pinch_start_time is None:
                 self._pinch_start_time = current_time
@@ -209,6 +213,7 @@ class AdaptiveGestureClassifier:
             and not fingers["pinky"]
         ):
             self._prev_volume_y = None
+            self._scroll_lost_frames = 0
             cur_y = pointer_xy[1]
             if self._prev_scroll_y is None:
                 self._prev_scroll_y = cur_y
@@ -222,7 +227,10 @@ class AdaptiveGestureClassifier:
                 return GesturePrediction(GestureType.SCROLL_DOWN, 0.90, pointer_xy, features)
             return GesturePrediction(GestureType.NONE, 0.70, pointer_xy, features)
 
-        self._prev_scroll_y = None
+        # Allow brief 2-frame landmark flicker without losing scroll anchor
+        self._scroll_lost_frames += 1
+        if self._scroll_lost_frames > 2:
+            self._prev_scroll_y = None
 
         # 4. Thumb + Pinky ("Shaka") -> Volume Up / Volume Down
         if (

@@ -514,6 +514,12 @@ class ThreadCoordinator:
             return
         if self._mode_ctrl.mode != AudioMode.DICTATION:
             return
+        # Always allow mode triggers and gate confirm/cancel down to moderate confidence
+        if result.confidence >= 0.25:
+            if self.gate.process_voice_input(result.text):
+                return
+            if self._mode_ctrl.process_transcript(result.text):
+                return
         if result.confidence < self.config.min_dictation_confidence:
             logger.info(
                 "Low-confidence dictation dropped (%.2f < %.2f): %r",
@@ -527,12 +533,10 @@ class ThreadCoordinator:
             result.text,
             result.confidence,
         )
-        if not self.gate.process_voice_input(result.text):
-            if not self._mode_ctrl.process_transcript(result.text):
-                fused = self._fusion.process_dictation(
-                    result.text, confidence=result.confidence
-                )
-                self._emit(fused, t0)
+        fused = self._fusion.process_dictation(
+            result.text, confidence=result.confidence
+        )
+        self._emit(fused, t0)
 
     # ------------------------------------------------------------------
     # Helpers

@@ -19,6 +19,8 @@ Design principles
 from __future__ import annotations
 
 import ctypes
+import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -155,7 +157,7 @@ class OSActionExecutor:
         except Exception as exc:
             logger.debug("Window focus lookup failed for '%s': %s", target, exc)
 
-        # Fallback: launch executable if found on PATH
+        # Fallback 1: launch executable if found on PATH
         exe_path = shutil.which(target) or shutil.which(f"{target}.exe")
         if exe_path:
             try:
@@ -166,8 +168,65 @@ class OSActionExecutor:
                 logger.warning("Failed to launch '%s': %s", target, exc)
                 return False
 
+        # Fallback 2: Windows Registry App Paths & Start Menu shortcuts
+        if sys.platform == "win32":
+            win_target = self._find_windows_app_path(target)
+            if win_target:
+                try:
+                    os.startfile(win_target)
+                    logger.info("Launched Windows app '%s' (%s).", target, win_target)
+                    return True
+                except Exception as exc:
+                    logger.warning("Failed to launch '%s' (%s): %s", target, win_target, exc)
+                    return False
+
         logger.warning("Target application '%s' not found or not installed.", target)
         return False
+
+    @staticmethod
+    def _find_windows_app_path(target: str) -> Optional[str]:
+        """Look up a Windows app executable in Registry App Paths or Start Menu."""
+        if not target:
+            return None
+        try:
+            import winreg
+
+            exe_name = target if target.lower().endswith(".exe") else f"{target}.exe"
+            subkey = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}"
+            for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                try:
+                    with winreg.OpenKey(root, subkey) as key:
+                        val, _ = winreg.QueryValueEx(key, None)
+                        if val and Path(val).exists():
+                            return str(val)
+                except OSError:
+                    continue
+        except Exception:
+            pass
+
+        needle = target.lower()
+        roots = [
+            Path(os.environ.get("ProgramData", r"C:\ProgramData"))
+            / "Microsoft"
+            / "Windows"
+            / "Start Menu"
+            / "Programs",
+            Path(os.environ.get("APPDATA", ""))
+            / "Microsoft"
+            / "Windows"
+            / "Start Menu"
+            / "Programs",
+        ]
+        for base in roots:
+            try:
+                if not base.exists():
+                    continue
+                for lnk in base.rglob("*.lnk"):
+                    if needle in lnk.stem.lower():
+                        return str(lnk)
+            except OSError:
+                continue
+        return None
 
     # ------------------------------------------------------------------
     # Cursor & click handlers

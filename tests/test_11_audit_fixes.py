@@ -295,3 +295,69 @@ def test_vosk_grammar_includes_commands_triggers_and_unk():
     parser = VoskIntentParser(model_path=Path("nonexistent_model_dir"))
     words = set(json.loads(parser._grammar_json))
     assert {"scroll up", "scroll down", "command mode", "dictation mode", "[unk]"}.issubset(words)
+
+
+def test_three_finger_scroll_survives_brief_two_frame_flicker():
+    from tests.test_16_ux_gestures import _base_pts, _make_hand
+    from vision.gesture_classifier import AdaptiveGestureClassifier, GestureType
+    from vision.landmarks import INDEX_TIP, MIDDLE_TIP, RING_TIP
+
+    def _three(dy: float):
+        pts = _base_pts(dy=dy)
+        pts[INDEX_TIP] = (0.45, 0.35 + dy, 0.0)
+        pts[MIDDLE_TIP] = (0.50, 0.32 + dy, 0.0)
+        pts[RING_TIP] = (0.55, 0.35 + dy, 0.0)
+        return _make_hand(pts)
+
+    def _flicker(dy: float):
+        pts = _base_pts(dy=dy)
+        pts[INDEX_TIP] = (0.45, 0.35 + dy, 0.0)
+        return _make_hand(pts)
+
+    clf = AdaptiveGestureClassifier(scroll_motion_thresh=0.022)
+    assert clf.predict(_three(0.0), now=1.0).gesture == GestureType.NONE
+    # Two-frame drop while moving up must NOT erase scroll anchor
+    clf.predict(_flicker(-0.015), now=1.03)
+    clf.predict(_flicker(-0.020), now=1.06)
+    assert clf.predict(_three(-0.028), now=1.09).gesture == GestureType.SCROLL_UP
+
+
+def test_dictation_triggers_switch_mode_at_moderate_confidence():
+    from audio.dictation import DictationResult
+    from audio.mode_controller import AudioMode
+
+    cfg = SystemConfig(enable_evaluation=False, enable_vision=False, enable_audio=True)
+    coord = ThreadCoordinator(cfg)
+    coord._mode_ctrl.set_mode(AudioMode.DICTATION, reason="test")
+    res = DictationResult(
+        text="Command mode.",
+        language="en",
+        confidence=0.35,
+        duration_sec=0.8,
+        segment_id=1,
+    )
+    coord._handle_dictation_result(res, 1.0)
+    assert coord._mode_ctrl.mode == AudioMode.COMMAND
+
+
+def test_open_app_uses_windows_registry_fallback():
+    from app_control.executor import OSActionExecutor
+
+    reg = MagicMock(spec=AppProfileRegistry)
+    reg.get_active_profile.return_value = DEFAULT_PROFILE
+    executor = OSActionExecutor(registry=reg)
+
+    with patch("app_control.executor.sys.platform", "win32"), \
+         patch("app_control.executor.shutil.which", return_value=None), \
+         patch.object(OSActionExecutor, "_find_windows_app_path", return_value=r"C:\Fake\chrome.exe"), \
+         patch("app_control.executor.os.startfile", create=True) as mock_start, \
+         patch("pywinauto.Desktop", side_effect=RuntimeError("skip")):
+        ok = executor.execute(
+            FusedIntent(
+                intent_type=IntentType.OPEN_APP,
+                source=IntentSource.AUDIO,
+                command_args={"app": "chrome"},
+            )
+        )
+    assert ok is True
+    mock_start.assert_called_once_with(r"C:\Fake\chrome.exe")
