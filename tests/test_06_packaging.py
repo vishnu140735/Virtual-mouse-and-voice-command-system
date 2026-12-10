@@ -54,7 +54,7 @@ class TestFirstRunDownloader:
 
         config_file = tmp_path / "VirtualMouse" / "model_paths.json"
         assert config_file.exists()
-        data = json.loads(config_file.read_text())
+        data = json.loads(config_file.read_text(encoding="utf-8"))
         assert "vosk_model_path" in data
         assert "whisper_model_path" in data
         assert "models_dir" in data
@@ -67,7 +67,7 @@ class TestFirstRunDownloader:
              patch.object(fr, "MODELS_DIR", tmp_path / "models"):
             fr.patch_model_paths()
 
-        config = json.loads((tmp_path / "VirtualMouse" / "model_paths.json").read_text())
+        config = json.loads((tmp_path / "VirtualMouse" / "model_paths.json").read_text(encoding="utf-8"))
         assert Path(config["vosk_model_path"]) == tmp_path / "vosk"
         assert Path(config["whisper_model_path"]) == tmp_path / "whisper"
 
@@ -121,9 +121,9 @@ class TestGithubActionsYaml:
         assert wf_path.exists(), f"Workflow file missing: {wf_path}"
         try:
             import yaml
-            return yaml.safe_load(wf_path.read_text())
+            return yaml.safe_load(wf_path.read_text(encoding="utf-8"))
         except ImportError:
-            return {"_raw": wf_path.read_text()}
+            return {"_raw": wf_path.read_text(encoding="utf-8")}
 
     def test_ci_yml_exists(self):
         path = Path(__file__).parent.parent / ".github" / "workflows" / "ci.yml"
@@ -157,13 +157,13 @@ class TestGithubActionsYaml:
 
     def test_release_creates_github_release(self):
         path = Path(__file__).parent.parent / ".github" / "workflows" / "release.yml"
-        content = path.read_text()
+        content = path.read_text(encoding="utf-8")
         assert "action-gh-release" in content or "softprops" in content
 
     def test_changelog_exists(self):
         path = Path(__file__).parent.parent / "CHANGELOG.md"
         assert path.exists()
-        content = path.read_text()
+        content = path.read_text(encoding="utf-8")
         assert "v1.0.0" in content
         assert "Added" in content
 
