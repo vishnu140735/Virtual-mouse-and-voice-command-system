@@ -39,54 +39,54 @@ logger = get_logger(__name__)
 # ---------------------------------------------------------------------------
 
 class IntentSource(str, Enum):
-    VISION  = "vision"
-    AUDIO   = "audio"
-    FUSION  = "fusion"   # synthesised from both
-    SYSTEM  = "system"   # mode changes, activation events
+    VISION = "vision"
+    AUDIO = "audio"
+    FUSION = "fusion"   # synthesised from both
+    SYSTEM = "system"   # mode changes, activation events
 
 
 class IntentType(str, Enum):
     # Cursor
-    CURSOR_MOVE       = "cursor_move"
-    LEFT_CLICK        = "left_click"
-    RIGHT_CLICK       = "right_click"
-    DRAG_START        = "drag_start"
-    DRAG_MOVE         = "drag_move"
-    DRAG_END          = "drag_end"
+    CURSOR_MOVE = "cursor_move"
+    LEFT_CLICK = "left_click"
+    RIGHT_CLICK = "right_click"
+    DRAG_START = "drag_start"
+    DRAG_MOVE = "drag_move"
+    DRAG_END = "drag_end"
     # Scroll
-    SCROLL_UP         = "scroll_up"
-    SCROLL_DOWN       = "scroll_down"
-    SCROLL_LEFT       = "scroll_left"
-    SCROLL_RIGHT      = "scroll_right"
+    SCROLL_UP = "scroll_up"
+    SCROLL_DOWN = "scroll_down"
+    SCROLL_LEFT = "scroll_left"
+    SCROLL_RIGHT = "scroll_right"
     # Window / app
-    CLOSE_WINDOW      = "close_window"
-    MINIMIZE          = "minimize"
-    MAXIMIZE          = "maximize"
-    SWITCH_TAB        = "switch_tab"
-    NEW_TAB           = "new_tab"
-    SCREENSHOT        = "screenshot"
+    CLOSE_WINDOW = "close_window"
+    MINIMIZE = "minimize"
+    MAXIMIZE = "maximize"
+    SWITCH_TAB = "switch_tab"
+    NEW_TAB = "new_tab"
+    SCREENSHOT = "screenshot"
     # Edit
-    UNDO              = "undo"
-    REDO              = "redo"
-    COPY              = "copy"
-    PASTE             = "paste"
-    CUT               = "cut"
-    SELECT_ALL        = "select_all"
-    SEND              = "send"
-    DELETE            = "delete"
+    UNDO = "undo"
+    REDO = "redo"
+    COPY = "copy"
+    PASTE = "paste"
+    CUT = "cut"
+    SELECT_ALL = "select_all"
+    SEND = "send"
+    DELETE = "delete"
     # Media / system
-    VOLUME_UP         = "volume_up"
-    VOLUME_DOWN       = "volume_down"
-    MUTE              = "mute"
-    PLAY_PAUSE        = "play_pause"
+    VOLUME_UP = "volume_up"
+    VOLUME_DOWN = "volume_down"
+    MUTE = "mute"
+    PLAY_PAUSE = "play_pause"
     # Text / dictation
-    TEXT_INSERT       = "text_insert"
+    TEXT_INSERT = "text_insert"
     # System
-    ACTIVATION_ON     = "activation_on"
-    ACTIVATION_OFF    = "activation_off"
-    MODE_CHANGE       = "mode_change"
-    OPEN_APP          = "open_app"
-    NONE              = "none"
+    ACTIVATION_ON = "activation_on"
+    ACTIVATION_OFF = "activation_off"
+    MODE_CHANGE = "mode_change"
+    OPEN_APP = "open_app"
+    NONE = "none"
 
 
 # Map CommandAction → IntentType (1-to-1 where possible)

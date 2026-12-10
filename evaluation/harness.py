@@ -25,7 +25,6 @@ Usage:
 from __future__ import annotations
 
 import json
-import os
 import statistics
 import time
 from collections import defaultdict
@@ -180,12 +179,16 @@ class EvaluationHarness:
         return {
             "session_duration_sec": round(time.time() - self._session_start, 1),
             "total_events": sum(s.total_events for s in self._stats.values()),
-            "overall_mean_latency_ms": round(statistics.mean(all_latencies), 2)
-                if all_latencies else None,
-            "overall_p95_latency_ms": round(sorted(all_latencies)[int(0.95 * len(all_latencies))], 2)
-                if len(all_latencies) >= 2 else None,
-            "overall_accuracy_pct": round(100.0 * total_correct / total_labelled, 1)
-                if total_labelled > 0 else None,
+            "overall_mean_latency_ms": (
+                round(statistics.mean(all_latencies), 2) if all_latencies else None
+            ),
+            "overall_p95_latency_ms": (
+                round(sorted(all_latencies)[int(0.95 * len(all_latencies))], 2)
+                if len(all_latencies) >= 2 else None
+            ),
+            "overall_accuracy_pct": (
+                round(100.0 * total_correct / total_labelled, 1) if total_labelled > 0 else None
+            ),
             "per_intent": per_intent,
         }
 

@@ -30,7 +30,7 @@ from typing import Callable, Optional
 
 import pyautogui
 
-from app_control.app_profiles import AppProfile, AppProfileRegistry, DEFAULT_PROFILE
+from app_control.app_profiles import AppProfile, AppProfileRegistry
 from fusion.engine import FusedIntent, IntentType
 from utils.logger import get_logger
 
@@ -44,11 +44,6 @@ pyautogui.FAILSAFE = True          # move to corner to abort
 _APP_NAME_NOISE = {
     "uninstall", "readme", "help", "setup", "repair", "license",
     "documentation", "manual", "updater", "update", "installer", "release notes",
-}
-_GENERIC_TAIL_WORDS = {
-    "com", "net", "org", "app", "apps", "free", "inc", "suite",
-    "viewer", "client", "player", "assistant", "service", "tools", "tool",
-    "center", "home", "pro", "studio", "edition", "reader",
 }
 _APP_ALIASES = {
     "chrome": "google chrome",
@@ -75,7 +70,7 @@ def _clean_app_phrase(raw_name: str) -> Optional[str]:
 
 def discover_installed_apps(
     include_open_windows: bool = True,
-    max_apps: int = 150,
+    max_apps: int = 60,
 ) -> list[str]:
     """Scan Windows Start Menu, App Paths, and open windows for app names."""
     discovered: list[str] = []
@@ -103,11 +98,7 @@ def discover_installed_apps(
                     if phrase:
                         _add(phrase)
                         parts = phrase.split()
-                        if (
-                            len(parts) > 1
-                            and len(parts[-1]) >= 3
-                            and parts[-1] not in _GENERIC_TAIL_WORDS
-                        ):
+                        if len(parts) > 1 and len(parts[-1]) >= 3:
                             _add(parts[-1])
             except OSError:
                 continue
@@ -231,10 +222,10 @@ class OSActionExecutor:
             IntentType.TEXT_INSERT:    self._text_insert,
             IntentType.OPEN_APP:       self._open_app,
             # System intents — no OS action needed from executor
-            IntentType.ACTIVATION_ON:  lambda i, p: False,
+            IntentType.ACTIVATION_ON: lambda i, p: False,
             IntentType.ACTIVATION_OFF: lambda i, p: False,
-            IntentType.MODE_CHANGE:    lambda i, p: False,
-            IntentType.NONE:           lambda i, p: False,
+            IntentType.MODE_CHANGE: lambda i, p: False,
+            IntentType.NONE: lambda i, p: False,
         }
 
         handler = dispatch.get(intent.intent_type)

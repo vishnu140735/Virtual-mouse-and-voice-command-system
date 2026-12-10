@@ -25,6 +25,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from utils.logger import get_logger
+from audio.capture_vad import SpeechSegment, normalize_speech_samples
 
 logger = get_logger(__name__)
 
@@ -33,8 +34,6 @@ try:
     _WHISPER_AVAILABLE = True
 except ImportError:
     _WHISPER_AVAILABLE = False
-
-from audio.capture_vad import SpeechSegment, normalize_speech_samples
 
 
 # ---------------------------------------------------------------------------

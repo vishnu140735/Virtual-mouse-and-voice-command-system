@@ -40,14 +40,14 @@ logger = get_logger(__name__)
 # ---------------------------------------------------------------------------
 
 class GateState(str, Enum):
-    IDLE       = "idle"       # no pending action
-    PENDING    = "pending"    # waiting for confirmation
-    CONFIRMED  = "confirmed"  # action executed
-    CANCELLED  = "cancelled"  # action discarded
+    IDLE = "idle"            # no pending action
+    PENDING = "pending"      # waiting for confirmation
+    CONFIRMED = "confirmed"  # action executed
+    CANCELLED = "cancelled"  # action discarded
 
 
 _CONFIRM_PHRASES = {"yes", "confirm", "do it", "proceed", "ok", "yeah", "yep"}
-_CANCEL_PHRASES  = {"no", "cancel", "stop", "abort", "nope", "never mind"}
+_CANCEL_PHRASES = {"no", "cancel", "stop", "abort", "nope", "never mind"}
 
 # Actions that always require confirmation (supplemented by per-profile list)
 _ALWAYS_CONFIRM: frozenset[IntentType] = frozenset({

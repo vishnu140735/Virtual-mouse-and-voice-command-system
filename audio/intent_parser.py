@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from utils.logger import get_logger
+from audio.capture_vad import SpeechSegment, normalize_speech_samples
 
 logger = get_logger(__name__)
 
@@ -34,8 +35,6 @@ try:
 except ImportError:
     _VOSK_AVAILABLE = False
 
-from audio.capture_vad import SpeechSegment, normalize_speech_samples
-
 
 # ---------------------------------------------------------------------------
 # Intent definitions
@@ -43,37 +42,37 @@ from audio.capture_vad import SpeechSegment, normalize_speech_samples
 
 class CommandAction(str, Enum):
     """High-level actions recognised from voice commands."""
-    UNKNOWN         = "unknown"
+    UNKNOWN = "unknown"
     # Navigation / mouse override
-    SCROLL_UP       = "scroll_up"
-    SCROLL_DOWN     = "scroll_down"
-    SCROLL_LEFT     = "scroll_left"
-    SCROLL_RIGHT    = "scroll_right"
+    SCROLL_UP = "scroll_up"
+    SCROLL_DOWN = "scroll_down"
+    SCROLL_LEFT = "scroll_left"
+    SCROLL_RIGHT = "scroll_right"
     # Window management
-    CLOSE_WINDOW    = "close_window"
-    MINIMIZE        = "minimize"
-    MAXIMIZE        = "maximize"
-    SWITCH_TAB      = "switch_tab"
-    NEW_TAB         = "new_tab"
+    CLOSE_WINDOW = "close_window"
+    MINIMIZE = "minimize"
+    MAXIMIZE = "maximize"
+    SWITCH_TAB = "switch_tab"
+    NEW_TAB = "new_tab"
     # App control
-    OPEN_APP        = "open_app"
-    SCREENSHOT      = "screenshot"
+    OPEN_APP = "open_app"
+    SCREENSHOT = "screenshot"
     # Editing
-    UNDO            = "undo"
-    REDO            = "redo"
-    COPY            = "copy"
-    PASTE           = "paste"
-    CUT             = "cut"
-    SELECT_ALL      = "select_all"
-    SEND            = "send"
-    DELETE          = "delete"
+    UNDO = "undo"
+    REDO = "redo"
+    COPY = "copy"
+    PASTE = "paste"
+    CUT = "cut"
+    SELECT_ALL = "select_all"
+    SEND = "send"
+    DELETE = "delete"
     # Mode
-    SWITCH_MODE     = "switch_mode"
+    SWITCH_MODE = "switch_mode"
     # System
-    VOLUME_UP       = "volume_up"
-    VOLUME_DOWN     = "volume_down"
-    MUTE            = "mute"
-    PLAY_PAUSE      = "play_pause"
+    VOLUME_UP = "volume_up"
+    VOLUME_DOWN = "volume_down"
+    MUTE = "mute"
+    PLAY_PAUSE = "play_pause"
 
 
 @dataclass

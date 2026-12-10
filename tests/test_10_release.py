@@ -134,7 +134,8 @@ class TestSecurityPass:
 
     def test_clipboard_paste_uses_stdin_without_shell_interpolation(self):
         payload = 'hello "$(calc)" `whoami` "quoted"'
-        with patch("app_control.executor.subprocess.run") as mock_run, \
+        with patch.object(OSActionExecutor, "_set_windows_clipboard", return_value=False), \
+             patch("app_control.executor.subprocess.run") as mock_run, \
              patch("app_control.executor.pyautogui.hotkey"):
             OSActionExecutor._clipboard_paste(payload)
 

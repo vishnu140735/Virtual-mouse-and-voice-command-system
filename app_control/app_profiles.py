@@ -19,7 +19,6 @@ from utils.logger import get_logger
 logger = get_logger(__name__)
 
 try:
-    import pywinauto
     from pywinauto import Desktop
     _PYWINAUTO_AVAILABLE = True
 except ImportError:
