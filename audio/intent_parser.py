@@ -34,7 +34,7 @@ try:
 except ImportError:
     _VOSK_AVAILABLE = False
 
-from audio.capture_vad import SpeechSegment
+from audio.capture_vad import SpeechSegment, normalize_speech_samples
 
 
 # ---------------------------------------------------------------------------
@@ -284,7 +284,8 @@ class VoskIntentParser:
             return ""
         try:
             rec = self._get_recogniser(segment.sample_rate)
-            pcm_int16 = (segment.samples * 32767).astype(np.int16)
+            samples = normalize_speech_samples(segment.samples)
+            pcm_int16 = (samples * 32767).clip(-32768, 32767).astype(np.int16)
             rec.AcceptWaveform(pcm_int16.tobytes())
             result = json.loads(rec.FinalResult())
             return result.get("text", "").strip()

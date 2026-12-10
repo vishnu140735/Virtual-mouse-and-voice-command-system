@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app_control.app_profiles import DEFAULT_PROFILE, AppProfileRegistry
 from app_control.confirmation_gate import ConfirmationGate, GateState
 from audio.dictation import DictationEngine
@@ -215,3 +217,51 @@ def test_windows_clipboard_paste_uses_win32_helper():
     assert ok is True
     mock_clip.assert_called_once_with("hello")
     mock_hk.assert_called_once_with("ctrl", "v")
+
+
+def test_vad_preserves_preroll_and_onset_frames():
+    import numpy as np
+    from audio.capture_vad import AdaptiveEnergyVAD, AudioChunk
+
+    vad = AdaptiveEnergyVAD(
+        sample_rate=16000,
+        frame_ms=20,
+        min_speech_frames=4,
+        max_silence_frames=3,
+        pre_roll_frames=5,
+    )
+    frame_len = vad.frame_samples  # 320 samples (20 ms)
+
+    # Feed 5 quiet pre-roll frames tagged with value 0.001
+    for i in range(5):
+        vad.process_chunk(AudioChunk(np.full(frame_len, 0.001, dtype=np.float32), 16000, float(i)))
+
+    # Feed 6 speech frames tagged with value 0.5
+    for i in range(5, 11):
+        vad.process_chunk(AudioChunk(np.full(frame_len, 0.5, dtype=np.float32), 16000, float(i)))
+
+    # Feed trailing silence to close segment
+    seg = None
+    for i in range(11, 20):
+        seg = vad.process_chunk(AudioChunk(np.full(frame_len, 0.0001, dtype=np.float32), 16000, float(i)))
+        if seg is not None:
+            break
+
+    assert seg is not None
+    # Total frames should include 5 pre-roll + all 6 speech onset/body frames + 3 trailing silence = 14
+    assert len(seg.samples) == 14 * frame_len
+
+
+def test_normalize_speech_samples_boosts_quiet_speech_only():
+    import numpy as np
+    from audio.capture_vad import normalize_speech_samples
+
+    silence = np.full(1600, 1e-5, dtype=np.float32)
+    assert np.allclose(normalize_speech_samples(silence), silence)
+
+    quiet_speech = np.full(1600, 0.02, dtype=np.float32)
+    boosted = normalize_speech_samples(quiet_speech, target_peak=0.35, max_gain=20.0)
+    assert float(np.max(np.abs(boosted))) == pytest.approx(0.35, abs=1e-4)
+
+    loud_speech = np.full(1600, 0.6, dtype=np.float32)
+    assert np.allclose(normalize_speech_samples(loud_speech), loud_speech)

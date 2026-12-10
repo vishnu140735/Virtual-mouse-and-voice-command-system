@@ -6,6 +6,7 @@ VAD with adaptive noise floor to detect speech segments.
 
 from __future__ import annotations
 
+from collections import deque
 import queue
 import threading
 import time
@@ -47,6 +48,22 @@ class SpeechSegment:
         self.duration_sec = self.end_time - self.start_time
 
 
+def normalize_speech_samples(
+    samples: np.ndarray,
+    target_peak: float = 0.35,
+    max_gain: float = 20.0,
+) -> np.ndarray:
+    """Gently boost quiet speech waveforms without amplifying digital silence."""
+    if samples.size == 0:
+        return samples
+    peak = float(np.max(np.abs(samples)))
+    rms = float(np.sqrt(np.mean(samples ** 2)))
+    if rms < 1e-4 or peak < 1e-4 or peak >= target_peak:
+        return samples
+    gain = min(max_gain, target_peak / peak)
+    return np.clip(samples * gain, -1.0, 1.0).astype(np.float32)
+
+
 # ---------------------------------------------------------------------------
 # Adaptive Energy VAD
 # ---------------------------------------------------------------------------
@@ -67,6 +84,7 @@ class AdaptiveEnergyVAD:
         min_speech_frames: int = 6,     # 120 ms minimum speech
         max_silence_frames: int = 25,   # 500 ms trailing silence before cut
         min_noise_floor: float = 0.0003,
+        pre_roll_frames: int = 10,      # 200 ms lead-in preserved before onset
     ) -> None:
         self.sample_rate = sample_rate
         self.frame_samples = int(sample_rate * frame_ms / 1000)
@@ -75,12 +93,15 @@ class AdaptiveEnergyVAD:
         self.min_speech_frames = min_speech_frames
         self.max_silence_frames = max_silence_frames
         self.min_noise_floor = min_noise_floor
+        self.pre_roll_frames = pre_roll_frames
 
         # State
         self._noise_floor: float = 0.005
         self._speech_frames: int = 0
         self._silence_frames: int = 0
         self._is_speaking: bool = False
+        self._pre_roll: deque[np.ndarray] = deque(maxlen=max(0, pre_roll_frames))
+        self._onset_buffer: List[np.ndarray] = []
         self._segment_buffer: List[np.ndarray] = []
         self._segment_start: float = 0.0
 
@@ -117,10 +138,15 @@ class AdaptiveEnergyVAD:
             if is_speech_frame:
                 self._speech_frames += 1
                 self._silence_frames = 0
-                if not self._is_speaking and self._speech_frames >= self.min_speech_frames:
-                    self._is_speaking = True
-                    self._segment_start = chunk.timestamp
-                if self._is_speaking:
+                if not self._is_speaking:
+                    self._onset_buffer.append(frame)
+                    if self._speech_frames >= self.min_speech_frames:
+                        self._is_speaking = True
+                        self._segment_start = chunk.timestamp
+                        self._segment_buffer = list(self._pre_roll) + self._onset_buffer
+                        self._pre_roll.clear()
+                        self._onset_buffer = []
+                else:
                     self._segment_buffer.append(frame)
             else:
                 # Adapt noise floor during silence
@@ -145,6 +171,10 @@ class AdaptiveEnergyVAD:
                         self._silence_frames = 0
                         self._segment_buffer = []
                 else:
+                    if self._onset_buffer:
+                        self._pre_roll.extend(self._onset_buffer)
+                        self._onset_buffer = []
+                    self._pre_roll.append(frame)
                     self._speech_frames = max(0, self._speech_frames - 1)
 
         return completed_segment
@@ -154,6 +184,8 @@ class AdaptiveEnergyVAD:
         self._speech_frames = 0
         self._silence_frames = 0
         self._is_speaking = False
+        self._pre_roll.clear()
+        self._onset_buffer = []
         self._segment_buffer = []
 
 

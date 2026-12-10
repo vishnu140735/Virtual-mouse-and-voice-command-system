@@ -332,14 +332,15 @@ class ThreadCoordinator:
         self._stop_event.set()
         self.vision_active = False
         self.audio_active = False
-        self._extractor.close()
-        self._capture.release()
-        self._vad_pipeline.stop()
-        self._dictation_engine.stop()
+        # Join worker threads before closing MediaPipe/capture to prevent C++ use-after-free
         if self._vision_thread and self._vision_thread.is_alive():
             self._vision_thread.join(timeout=3.0)
         if self._audio_thread and self._audio_thread.is_alive():
             self._audio_thread.join(timeout=3.0)
+        self._extractor.close()
+        self._capture.release()
+        self._vad_pipeline.stop()
+        self._dictation_engine.stop()
         if self.harness:
             self.harness.close()
         logger.info("ThreadCoordinator stopped cleanly.")
@@ -499,6 +500,11 @@ class ThreadCoordinator:
 
     def _handle_dictation_result(self, result, t0: float) -> None:
         if not result or not getattr(result, "text", None) or not result.text.strip():
+            if result is not None:
+                logger.info(
+                    "Voice dictation heard no intelligible speech (%.2fs).",
+                    getattr(result, "duration_sec", 0.0),
+                )
             return
         if self._mode_ctrl.mode != AudioMode.DICTATION:
             return

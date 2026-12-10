@@ -34,7 +34,7 @@ try:
 except ImportError:
     _WHISPER_AVAILABLE = False
 
-from audio.capture_vad import SpeechSegment
+from audio.capture_vad import SpeechSegment, normalize_speech_samples
 
 
 # ---------------------------------------------------------------------------
@@ -167,7 +167,8 @@ class DictationEngine:
             tmp_path = Path(tmp.name)
 
         try:
-            pcm_int16 = (segment.samples * 32767).clip(-32768, 32767).astype(np.int16)
+            samples = normalize_speech_samples(segment.samples)
+            pcm_int16 = (samples * 32767).clip(-32768, 32767).astype(np.int16)
             with wave.open(str(tmp_path), "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)  # 16-bit
@@ -177,7 +178,7 @@ class DictationEngine:
             segments_iter, info = self._model.transcribe(
                 str(tmp_path),
                 language=self.language,
-                beam_size=5,
+                beam_size=2,
                 vad_filter=False,
             )
             texts = []
