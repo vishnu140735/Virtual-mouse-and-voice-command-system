@@ -369,6 +369,11 @@ def _run_tray_mode(
         smoother._filter_y.min_cutoff = float(v.get("one_euro_min_cutoff", 1.2))
         if sound is not None:
             sound.enabled = bool(d.get("audio_feedback", True))
+        vad = updated_cfg.get("audio", {}).get("vad", {})
+        coordinator._vad_pipeline.update_vad_settings(
+            mic_gain=vad.get("mic_gain"),
+            speech_prob_threshold=vad.get("speech_prob_threshold"),
+        )
         logger.info("Applied live settings from Settings dialog.")
 
     tray = TrayController(
@@ -418,6 +423,11 @@ def _run_bento_ui_mode(
         smoother._filter_x.min_cutoff = float(v.get("one_euro_min_cutoff", 1.2))
         smoother._filter_y.min_cutoff = float(v.get("one_euro_min_cutoff", 1.2))
         sound.enabled = bool(d.get("audio_feedback", True))
+        vad = updated_cfg.get("audio", {}).get("vad", {})
+        coordinator._vad_pipeline.update_vad_settings(
+            mic_gain=vad.get("mic_gain"),
+            speech_prob_threshold=vad.get("speech_prob_threshold"),
+        )
 
     def _toggle_tracking() -> bool:
         with tracking_lock:
@@ -540,6 +550,7 @@ def _run_bento_ui_mode(
                 frame = coordinator.get_last_frame()
                 if frame is not None:
                     dashboard.push_frame(frame)
+                dashboard.set_audio_level(coordinator.audio_level)
                 now = time.monotonic()
                 if now - last_app_poll >= 1.0:
                     last_app_poll = now

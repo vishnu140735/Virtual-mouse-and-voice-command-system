@@ -29,6 +29,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "whisper_compute_type": "int8",
         "whisper_language": "en",
         "whisper_cache_dir": "models/whisper",
+        "silero_vad_path": "models/silero_vad.onnx",
     },
     "vision": {
         "camera_index": 0,
@@ -61,6 +62,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "block_ms": 20,
         "device": None,
         "vad": {
+            "use_neural_vad": True,
+            "speech_prob_threshold": 0.45,
+            "mic_gain": 1.0,
             "frame_ms": 20,
             "speech_threshold_factor": 2.8,
             "noise_adapt_rate": 0.02,
@@ -74,7 +78,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "min_dictation_confidence": 0.40,
         "mode_triggers": {
             "command": ["command mode", "command", "hey mouse"],
-            "dictation": ["type mode", "dictation mode", "start typing", "type"],
+            "dictation": ["type mode", "dictation mode", "dictation", "start typing", "type"],
             "idle": ["stop listening", "sleep", "pause mouse", "idle"],
         },
         "command_grammar": [],

@@ -21,6 +21,7 @@ from __future__ import annotations
 import ctypes
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,115 @@ logger = get_logger(__name__)
 # Disable pyautogui's built-in 0.1 s pause between actions for real-time use
 pyautogui.PAUSE = 0.0
 pyautogui.FAILSAFE = True          # move to corner to abort
+
+_APP_NAME_NOISE = {
+    "uninstall", "readme", "help", "setup", "repair", "license",
+    "documentation", "manual", "updater", "update", "installer", "release notes",
+}
+_GENERIC_TAIL_WORDS = {
+    "com", "net", "org", "app", "apps", "free", "inc", "suite",
+    "viewer", "client", "player", "assistant", "service", "tools", "tool",
+    "center", "home", "pro", "studio", "edition", "reader",
+}
+_APP_ALIASES = {
+    "chrome": "google chrome",
+    "edge": "microsoft edge",
+    "vscode": "visual studio code",
+    "vs code": "visual studio code",
+    "word": "winword",
+}
+
+
+def _clean_app_phrase(raw_name: str) -> Optional[str]:
+    """Normalize a shortcut/window title into a clean pronounceable app name."""
+    cleaned = re.sub(r"[^a-z0-9 ]+", " ", raw_name.lower()).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if not cleaned or len(cleaned) < 2:
+        return None
+    words = cleaned.split()
+    if len(words) > 3:
+        return None
+    if any(tok in _APP_NAME_NOISE for tok in words):
+        return None
+    return cleaned
+
+
+def discover_installed_apps(
+    include_open_windows: bool = True,
+    max_apps: int = 150,
+) -> list[str]:
+    """Scan Windows Start Menu, App Paths, and open windows for app names."""
+    discovered: list[str] = []
+    seen: set[str] = set()
+
+    def _add(phrase: Optional[str]) -> None:
+        if phrase and phrase not in seen and len(discovered) < max_apps:
+            seen.add(phrase)
+            discovered.append(phrase)
+
+    if sys.platform == "win32":
+        # 1. Start Menu shortcuts
+        roots = [
+            Path(os.environ.get("ProgramData", r"C:\ProgramData"))
+            / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            Path(os.environ.get("APPDATA", ""))
+            / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+        ]
+        for base in roots:
+            try:
+                if not base.exists():
+                    continue
+                for lnk in base.rglob("*.lnk"):
+                    phrase = _clean_app_phrase(lnk.stem)
+                    if phrase:
+                        _add(phrase)
+                        parts = phrase.split()
+                        if (
+                            len(parts) > 1
+                            and len(parts[-1]) >= 3
+                            and parts[-1] not in _GENERIC_TAIL_WORDS
+                        ):
+                            _add(parts[-1])
+            except OSError:
+                continue
+
+        # 2. Windows Registry App Paths
+        try:
+            import winreg
+
+            subkey = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+            for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                try:
+                    with winreg.OpenKey(root, subkey) as key:
+                        idx = 0
+                        while len(discovered) < max_apps:
+                            try:
+                                exe_name = winreg.EnumKey(key, idx)
+                                idx += 1
+                            except OSError:
+                                break
+                            stem = Path(exe_name).stem
+                            _add(_clean_app_phrase(stem))
+                except OSError:
+                    continue
+        except Exception:
+            pass
+
+    # 3. Open top-level window application names
+    if include_open_windows:
+        try:
+            from pywinauto import Desktop
+
+            for win in Desktop(backend="uia").windows():
+                raw_title = (win.window_text() or "").strip()
+                if not raw_title:
+                    continue
+                tail = raw_title.split(" - ")[-1].strip()
+                _add(_clean_app_phrase(tail))
+        except Exception:
+            pass
+
+    return discovered
 
 
 # ---------------------------------------------------------------------------
@@ -143,6 +253,11 @@ class OSActionExecutor:
             logger.warning("OPEN_APP received without target application name.")
             return False
 
+        candidates = [target]
+        alias = _APP_ALIASES.get(target.lower())
+        if alias and alias not in candidates:
+            candidates.append(alias)
+
         # Try focusing an already-open window first via pywinauto
         try:
             from pywinauto import Desktop
@@ -150,7 +265,7 @@ class OSActionExecutor:
             windows = Desktop(backend="uia").windows()
             for win in windows:
                 title = (win.window_text() or "").lower()
-                if target.lower() in title:
+                if any(cand.lower() in title for cand in candidates):
                     win.set_focus()
                     logger.info("Focused running application '%s'.", target)
                     return True
@@ -158,27 +273,29 @@ class OSActionExecutor:
             logger.debug("Window focus lookup failed for '%s': %s", target, exc)
 
         # Fallback 1: launch executable if found on PATH
-        exe_path = shutil.which(target) or shutil.which(f"{target}.exe")
-        if exe_path:
-            try:
-                subprocess.Popen([exe_path])
-                logger.info("Launched application '%s' (%s).", target, exe_path)
-                return True
-            except Exception as exc:
-                logger.warning("Failed to launch '%s': %s", target, exc)
-                return False
+        for cand in candidates:
+            exe_path = shutil.which(cand) or shutil.which(f"{cand}.exe")
+            if exe_path:
+                try:
+                    subprocess.Popen([exe_path])
+                    logger.info("Launched application '%s' (%s).", target, exe_path)
+                    return True
+                except Exception as exc:
+                    logger.warning("Failed to launch '%s': %s", target, exc)
+                    return False
 
         # Fallback 2: Windows Registry App Paths & Start Menu shortcuts
         if sys.platform == "win32":
-            win_target = self._find_windows_app_path(target)
-            if win_target:
-                try:
-                    os.startfile(win_target)
-                    logger.info("Launched Windows app '%s' (%s).", target, win_target)
-                    return True
-                except Exception as exc:
-                    logger.warning("Failed to launch '%s' (%s): %s", target, win_target, exc)
-                    return False
+            for cand in candidates:
+                win_target = self._find_windows_app_path(cand)
+                if win_target:
+                    try:
+                        os.startfile(win_target)
+                        logger.info("Launched Windows app '%s' (%s).", target, win_target)
+                        return True
+                    except Exception as exc:
+                        logger.warning("Failed to launch '%s' (%s): %s", target, win_target, exc)
+                        return False
 
         logger.warning("Target application '%s' not found or not installed.", target)
         return False
@@ -205,6 +322,7 @@ class OSActionExecutor:
             pass
 
         needle = target.lower()
+        tokens = needle.split()
         roots = [
             Path(os.environ.get("ProgramData", r"C:\ProgramData"))
             / "Microsoft"
@@ -222,7 +340,8 @@ class OSActionExecutor:
                 if not base.exists():
                     continue
                 for lnk in base.rglob("*.lnk"):
-                    if needle in lnk.stem.lower():
+                    stem_lower = lnk.stem.lower()
+                    if all(tok in stem_lower for tok in tokens):
                         return str(lnk)
             except OSError:
                 continue

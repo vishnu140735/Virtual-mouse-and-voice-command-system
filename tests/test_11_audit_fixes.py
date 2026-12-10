@@ -361,3 +361,96 @@ def test_open_app_uses_windows_registry_fallback():
         )
     assert ok is True
     mock_start.assert_called_once_with(r"C:\Fake\chrome.exe")
+
+
+def test_silero_onnx_vad_and_pipeline_fallback(tmp_path):
+    import numpy as np
+    from audio.capture_vad import AudioChunk, SileroOnnxVAD, VADPipeline
+
+    vad = SileroOnnxVAD(
+        sample_rate=16000,
+        speech_prob_threshold=0.45,
+        min_speech_chunks=2,
+        max_silence_chunks=2,
+        pre_roll_chunks=2,
+        model_path=tmp_path / "missing.onnx",
+    )
+    assert vad.is_ready is False
+
+    # Inject a mock ONNX session returning high prob then silence
+    probs = iter([0.05, 0.05, 0.85, 0.90, 0.80, 0.05, 0.05])
+    fake_sess = MagicMock()
+    fake_sess.run.side_effect = lambda _o, feeds: (
+        np.array([[next(probs)]], dtype=np.float32),
+        np.zeros((2, 1, 128), dtype=np.float32),
+    )
+    vad._session = fake_sess
+    vad._is_ready = True
+
+    seg = None
+    for i in range(7):
+        res = vad.process_chunk(
+            AudioChunk(samples=np.full(512, 0.1, dtype=np.float32), sample_rate=16000, timestamp=float(i))
+        )
+        if res is not None:
+            seg = res
+            break
+
+    assert seg is not None
+    # 2 pre-roll + 3 speech + 2 trailing silence = 7 windows * 512
+    assert len(seg.samples) == 7 * 512
+
+    # Pipeline falls back to energy VAD cleanly when silero model does not exist
+    pipe = VADPipeline(
+        vad_kwargs={"use_neural_vad": True, "mic_gain": 2.5},
+        silero_model_path=tmp_path / "missing.onnx",
+    )
+    assert pipe.is_neural is False
+    pipe.update_vad_settings(mic_gain=4.0, speech_threshold_factor=3.2)
+    assert pipe.mic_gain == 4.0
+    assert pipe._energy_vad.speech_threshold_factor == 3.2
+
+
+def test_calibrated_mic_settings_and_dashboard_vu_level():
+    from app_ui.dashboard import BentoDashboard
+    from app_ui.settings_dialog import compute_calibrated_mic_settings
+
+    gain_q, thresh_q = compute_calibrated_mic_settings([0.0001, 0.0002])
+    assert gain_q == 3.0
+    assert thresh_q == 0.42
+
+    gain_s, thresh_s = compute_calibrated_mic_settings([0.001], [0.01])
+    assert gain_s == 8.0
+    assert thresh_s == 0.40
+
+    dash = BentoDashboard()
+    dash.set_audio_level(1.5)
+    assert dash.get_snapshot()["audio_level"] == 1.0
+    dash.set_audio_level(0.42)
+    assert dash.get_snapshot()["audio_level"] == pytest.approx(0.42)
+
+
+def test_dynamic_app_discovery_and_multiword_vosk_grammar():
+    import json
+    from types import SimpleNamespace
+    from app_control.executor import _clean_app_phrase, discover_installed_apps
+
+    assert _clean_app_phrase("Google Chrome") == "google chrome"
+    assert _clean_app_phrase("Uninstall Discord") is None
+
+    fake_win = SimpleNamespace(window_text=lambda: "Inbox - Mozilla Thunderbird")
+    with patch("pywinauto.Desktop") as mock_desk, patch("app_control.executor.sys.platform", "linux"):
+        mock_desk.return_value.windows.return_value = [fake_win]
+        apps = discover_installed_apps(include_open_windows=True, max_apps=20)
+    assert "mozilla thunderbird" in apps
+
+    open_multi = _match_grammar("open google chrome")
+    assert open_multi.action == CommandAction.OPEN_APP
+    assert open_multi.args["app"] == "google chrome"
+
+    with patch("fusion.coordinator.discover_installed_apps", return_value=["discord", "google chrome"]):
+        coord = ThreadCoordinator(SystemConfig(enable_evaluation=False, enable_vision=False))
+    grammar_words = set(json.loads(coord._intent_parser._grammar_json))
+    assert {"open discord", "launch discord", "open google chrome", "launch google chrome"}.issubset(
+        grammar_words
+    )

@@ -59,6 +59,74 @@ def compute_calibrated_pinch_ratio(
     return round(max(0.18, min(0.65, thresh)), 3)
 
 
+def compute_calibrated_mic_settings(
+    noise_rms_samples: List[float],
+    speech_rms_samples: Optional[List[float]] = None,
+) -> Tuple[float, float]:
+    """Compute calibrated (mic_gain, speech_prob_threshold) safely clamped."""
+    avg_noise = (
+        sum(noise_rms_samples) / len(noise_rms_samples) if noise_rms_samples else 0.002
+    )
+    if speech_rms_samples:
+        avg_speech = sum(speech_rms_samples) / len(speech_rms_samples)
+        # Aim for ~0.08 target RMS during normal speech
+        gain = max(1.0, min(12.0, 0.08 / max(avg_speech, 1e-4)))
+        snr = avg_speech / max(avg_noise, 1e-5)
+        prob_thresh = 0.40 if snr >= 4.0 else (0.52 if snr >= 2.0 else 0.60)
+    else:
+        if avg_noise < 0.0005:
+            gain, prob_thresh = 3.0, 0.42
+        elif avg_noise > 0.015:
+            gain, prob_thresh = 1.0, 0.58
+        else:
+            gain, prob_thresh = 1.5, 0.45
+    return round(gain, 2), round(prob_thresh, 2)
+
+
+def calibrate_mic_from_stream(
+    device: Optional[int] = None,
+    sample_rate: int = 16000,
+    duration_sec: float = 2.5,
+) -> Optional[Tuple[float, float]]:
+    """Sample live microphone audio to calibrate mic_gain and Silero VAD threshold."""
+    try:
+        import numpy as np
+        import sounddevice as sd
+    except Exception as exc:
+        logger.warning("Microphone calibration dependencies unavailable: %s", exc)
+        return None
+
+    total_frames = max(1600, int(sample_rate * duration_sec))
+    try:
+        recorded = sd.rec(
+            total_frames,
+            samplerate=sample_rate,
+            channels=1,
+            dtype="float32",
+            device=device,
+        )
+        sd.wait()
+    except Exception as exc:
+        logger.warning("Microphone calibration capture failed: %s", exc)
+        return None
+
+    samples = recorded[:, 0] if recorded.ndim > 1 else recorded
+    block = int(sample_rate * 0.02)
+    rms_values = [
+        float(np.sqrt(np.mean(samples[i : i + block] ** 2)))
+        for i in range(0, len(samples) - block + 1, block)
+    ]
+    if not rms_values:
+        return None
+
+    sorted_rms = sorted(rms_values)
+    n = len(sorted_rms)
+    noise_slice = sorted_rms[: max(1, n // 2)]
+    avg_noise = sum(noise_slice) / len(noise_slice)
+    speech_slice = [r for r in sorted_rms[max(1, (n * 7) // 10) :] if r > max(avg_noise * 2.2, 0.001)]
+    return compute_calibrated_mic_settings(noise_slice, speech_slice or None)
+
+
 def calibrate_pinch_from_webcam(
     camera_index: int = 0,
     num_samples: int = 12,
@@ -176,17 +244,20 @@ def open_settings_dialog(
 
     root = tk.Tk()
     root.title(f"{APP_NAME} v{__version__} — Settings & Calibration")
-    root.geometry("490x470")
+    root.geometry("510x580")
     root.resizable(False, False)
 
     frame = ttk.Frame(root, padding=16)
     frame.pack(fill="both", expand=True)
 
+    vad_cfg = audio_cfg.get("vad", {})
     cutoff_var = tk.DoubleVar(value=float(vision_cfg.get("one_euro_min_cutoff", 1.2)))
     deadzone_var = tk.IntVar(value=int(vision_cfg.get("cursor_deadzone_px", 3)))
     pinch_var = tk.DoubleVar(value=float(vision_cfg.get("base_pinch_ratio", 0.35)))
     hold_var = tk.DoubleVar(value=float(vision_cfg.get("activate_hold_sec", 0.5)))
     cam_var = tk.IntVar(value=int(vision_cfg.get("camera_index", 0)))
+    mic_gain_var = tk.DoubleVar(value=float(vad_cfg.get("mic_gain", 1.0)))
+    vad_prob_var = tk.DoubleVar(value=float(vad_cfg.get("speech_prob_threshold", 0.45)))
 
     cur_dev = audio_cfg.get("device")
     cur_mic_label = next((lbl for idx, lbl in mics if idx == cur_dev), mic_labels[0])
@@ -214,29 +285,83 @@ def open_settings_dialog(
     _add_slider("Cursor Deadzone (px)", deadzone_var, 0, 12, 1, 1)
     _add_slider("Pinch Sensitivity Ratio", pinch_var, 0.20, 0.55, 0.01, 2)
     _add_slider("Activation Hold Time (sec)", hold_var, 0.2, 1.5, 0.1, 3)
+    _add_slider("Mic Input Gain (x)", mic_gain_var, 1.0, 12.0, 0.2, 4)
+    _add_slider("VAD Speech Threshold", vad_prob_var, 0.20, 0.85, 0.05, 5)
 
-    ttk.Label(frame, text="Webcam Index").grid(row=4, column=0, sticky="w", pady=6)
+    ttk.Label(frame, text="Webcam Index").grid(row=6, column=0, sticky="w", pady=6)
     ttk.Combobox(frame, textvariable=cam_var, values=cameras, state="readonly", width=28).grid(
-        row=4, column=1, sticky="e"
+        row=6, column=1, sticky="e"
     )
 
-    ttk.Label(frame, text="Microphone").grid(row=5, column=0, sticky="w", pady=6)
-    ttk.Combobox(frame, textvariable=mic_var, values=mic_labels, state="readonly", width=28).grid(
-        row=5, column=1, sticky="e"
-    )
+    ttk.Label(frame, text="Microphone").grid(row=7, column=0, sticky="w", pady=6)
+    mic_combo = ttk.Combobox(frame, textvariable=mic_var, values=mic_labels, state="readonly", width=28)
+    mic_combo.grid(row=7, column=1, sticky="e")
+
+    ttk.Label(frame, text="Live Mic VU Level").grid(row=8, column=0, sticky="w", pady=4)
+    vu_bar = ttk.Progressbar(frame, length=230, mode="determinate", maximum=100)
+    vu_bar.grid(row=8, column=1, sticky="e", pady=4)
 
     ttk.Checkbutton(frame, text="Show Floating Status HUD", variable=hud_var).grid(
-        row=6, column=0, columnspan=2, sticky="w", pady=3
-    )
-    ttk.Checkbutton(frame, text="Enable Audio Chimes", variable=sound_var).grid(
-        row=7, column=0, columnspan=2, sticky="w", pady=3
-    )
-    ttk.Checkbutton(frame, text="Adaptive 1-Euro Smoothing", variable=euro_var).grid(
-        row=8, column=0, columnspan=2, sticky="w", pady=3
-    )
-    ttk.Checkbutton(frame, text="Pinch Click Stabilization", variable=stab_var).grid(
         row=9, column=0, columnspan=2, sticky="w", pady=3
     )
+    ttk.Checkbutton(frame, text="Enable Audio Chimes", variable=sound_var).grid(
+        row=10, column=0, columnspan=2, sticky="w", pady=3
+    )
+    ttk.Checkbutton(frame, text="Adaptive 1-Euro Smoothing", variable=euro_var).grid(
+        row=11, column=0, columnspan=2, sticky="w", pady=3
+    )
+    ttk.Checkbutton(frame, text="Pinch Click Stabilization", variable=stab_var).grid(
+        row=12, column=0, columnspan=2, sticky="w", pady=3
+    )
+
+    vu_state = {"stream": None, "level": 0.0, "closed": False}
+
+    def _stop_vu_stream() -> None:
+        st = vu_state.get("stream")
+        vu_state["stream"] = None
+        if st is not None:
+            try:
+                st.stop()
+                st.close()
+            except Exception:
+                pass
+
+    def _start_vu_stream() -> None:
+        _stop_vu_stream()
+        try:
+            import numpy as np
+            import sounddevice as sd
+
+            sel_dev = next((idx for idx, lbl in mics if lbl == mic_var.get()), None)
+
+            def _cb(indata, frames, time_info, status):
+                gain = float(mic_gain_var.get())
+                rms = float(np.sqrt(np.mean((indata[:, 0] * gain) ** 2)))
+                vu_state["level"] = 0.6 * vu_state["level"] + 0.4 * min(1.0, rms * 12.0)
+
+            stream = sd.InputStream(
+                samplerate=int(audio_cfg.get("sample_rate", 16000)),
+                channels=1,
+                dtype="float32",
+                blocksize=320,
+                device=sel_dev,
+                callback=_cb,
+            )
+            stream.start()
+            vu_state["stream"] = stream
+        except Exception as exc:
+            logger.debug("Live VU meter unavailable: %s", exc)
+
+    mic_combo.bind("<<ComboboxSelected>>", lambda _e: _start_vu_stream())
+    _start_vu_stream()
+
+    def _update_vu() -> None:
+        if vu_state["closed"]:
+            return
+        vu_bar["value"] = int(min(100, vu_state["level"] * 100))
+        root.after(60, _update_vu)
+
+    root.after(60, _update_vu)
 
     def _on_calibrate() -> None:
         messagebox.showinfo(
@@ -253,6 +378,38 @@ def open_settings_dialog(
                 "Could not detect a hand clearly. Please check lighting and camera.",
             )
 
+    def _on_calibrate_mic() -> None:
+        _stop_vu_stream()
+        messagebox.showinfo(
+            "Microphone Calibration",
+            "After clicking OK, stay silent briefly then speak 'command mode' naturally for 2.5 seconds.",
+        )
+        sel_dev = next((idx for idx, lbl in mics if lbl == mic_var.get()), None)
+        res = calibrate_mic_from_stream(
+            device=sel_dev,
+            sample_rate=int(audio_cfg.get("sample_rate", 16000)),
+            duration_sec=2.5,
+        )
+        _start_vu_stream()
+        if res is not None:
+            gain, prob_t = res
+            mic_gain_var.set(gain)
+            vad_prob_var.set(prob_t)
+            messagebox.showinfo(
+                "Mic Calibration Complete",
+                f"Calibrated Mic Gain to {gain:.2f}x and VAD Threshold to {prob_t:.2f}.",
+            )
+        else:
+            messagebox.showwarning(
+                "Mic Calibration Failed",
+                "Could not capture microphone audio. Please verify your microphone device.",
+            )
+
+    def _close_dialog() -> None:
+        vu_state["closed"] = True
+        _stop_vu_stream()
+        root.destroy()
+
     def _on_save() -> None:
         vision_cfg["one_euro_min_cutoff"] = round(float(cutoff_var.get()), 2)
         vision_cfg["cursor_deadzone_px"] = int(deadzone_var.get())
@@ -265,6 +422,8 @@ def open_settings_dialog(
 
         selected_lbl = mic_var.get()
         audio_cfg["device"] = next((idx for idx, lbl in mics if lbl == selected_lbl), None)
+        audio_cfg.setdefault("vad", {})["mic_gain"] = round(float(mic_gain_var.get()), 2)
+        audio_cfg["vad"]["speech_prob_threshold"] = round(float(vad_prob_var.get()), 2)
         display_cfg["show_hud"] = bool(hud_var.get())
         display_cfg["audio_feedback"] = bool(sound_var.get())
 
@@ -272,13 +431,16 @@ def open_settings_dialog(
         saved_result.update(cfg)
         if on_apply is not None:
             on_apply(cfg)
-        root.destroy()
+        _close_dialog()
+
+    root.protocol("WM_DELETE_WINDOW", _close_dialog)
 
     btn_row = ttk.Frame(frame)
-    btn_row.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+    btn_row.grid(row=13, column=0, columnspan=2, sticky="ew", pady=(14, 0))
     ttk.Button(btn_row, text="Calibrate My Pinch", command=_on_calibrate).pack(side="left")
+    ttk.Button(btn_row, text="Calibrate Mic", command=_on_calibrate_mic).pack(side="left", padx=(6, 0))
     ttk.Button(btn_row, text="Save & Apply", command=_on_save).pack(side="right", padx=(6, 0))
-    ttk.Button(btn_row, text="Cancel", command=root.destroy).pack(side="right")
+    ttk.Button(btn_row, text="Cancel", command=_close_dialog).pack(side="right")
 
     root.mainloop()
     return saved_result or None

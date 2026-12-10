@@ -18,7 +18,7 @@ import pyautogui
 
 from app_control.app_profiles import AppProfileRegistry
 from app_control.confirmation_gate import ConfirmationGate
-from app_control.executor import OSActionExecutor
+from app_control.executor import OSActionExecutor, discover_installed_apps
 from audio.capture_vad import VADPipeline
 from audio.dictation import DictationEngine
 from audio.intent_parser import VoskIntentParser
@@ -80,6 +80,7 @@ class SystemConfig:
     whisper_compute_type: str = "int8"
     whisper_language: str = "en"
     whisper_cache_dir: str = "models/whisper"
+    silero_vad_path: str = "models/silero_vad.onnx"
 
     # Fusion & App Control
     audio_suppression_sec: float = 0.20
@@ -145,6 +146,7 @@ class SystemConfig:
             whisper_compute_type=str(models.get("whisper_compute_type", "int8")),
             whisper_language=str(models.get("whisper_language", "en")),
             whisper_cache_dir=str(models.get("whisper_cache_dir", "models/whisper")),
+            silero_vad_path=str(models.get("silero_vad_path", "models/silero_vad.onnx")),
             audio_suppression_sec=float(fusion.get("audio_command_suppression_sec", 0.20)),
             confirm_timeout_sec=float(app_ctrl.get("confirm_timeout_sec", 4.0)),
             scroll_speed_factor=float(app_ctrl.get("scroll_speed_factor", 40.0)),
@@ -219,12 +221,23 @@ class ThreadCoordinator:
             sample_rate=self.config.sample_rate,
             device=self.config.audio_device,
             vad_kwargs=raw_audio.get("vad"),
+            silero_model_path=self.config.silero_vad_path,
         )
         extra_phrases = []
         for triggers in (_build_mode_triggers(raw_audio) or {}).values():
             extra_phrases.extend(triggers)
         for p in (raw_app.get("confirm_phrases") or []) + (raw_app.get("cancel_phrases") or []):
             extra_phrases.append("yes" if p is True else ("no" if p is False else str(p).lower()))
+        if self.config.enable_audio:
+            try:
+                discovered_apps = discover_installed_apps(include_open_windows=True, max_apps=150)
+                for app_name in discovered_apps:
+                    extra_phrases.append(f"open {app_name}")
+                    extra_phrases.append(f"launch {app_name}")
+                if discovered_apps:
+                    logger.info("Injected %d dynamic apps into Vosk command grammar.", len(discovered_apps))
+            except Exception as exc:
+                logger.debug("Dynamic app discovery skipped: %s", exc)
         self._intent_parser = VoskIntentParser(
             model_path=Path(self.config.vosk_model_path),
             min_confidence=self.config.min_command_confidence,
@@ -366,6 +379,11 @@ class ThreadCoordinator:
         """Return the latest BGR frame for the debug window (thread-safe)."""
         with self._frame_lock:
             return self._last_frame_bgr
+
+    @property
+    def audio_level(self) -> float:
+        """Latest live microphone VU level in [0.0, 1.0]."""
+        return self._vad_pipeline.audio_level
 
     # ------------------------------------------------------------------
     # Vision thread

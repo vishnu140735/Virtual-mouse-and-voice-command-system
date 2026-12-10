@@ -7,6 +7,8 @@ VAD with adaptive noise floor to detect speech segments.
 from __future__ import annotations
 
 from collections import deque
+import os
+from pathlib import Path
 import queue
 import threading
 import time
@@ -190,6 +192,178 @@ class AdaptiveEnergyVAD:
 
 
 # ---------------------------------------------------------------------------
+# Neural VAD: Silero VAD v5 (ONNX Runtime)
+# ---------------------------------------------------------------------------
+
+def _resolve_silero_model_path(preferred: Optional[Path | str] = None) -> Optional[Path]:
+    """Locate silero_vad.onnx in explicit path, local models/, or %APPDATA%."""
+    appdata = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+    candidates = []
+    if preferred is not None:
+        candidates.append(Path(preferred))
+    candidates.extend([
+        Path(__file__).parent.parent / "models" / "silero_vad.onnx",
+        appdata / "VirtualMouse" / "models" / "silero_vad.onnx",
+    ])
+    for cand in candidates:
+        try:
+            if cand.exists() and cand.is_file():
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+class SileroOnnxVAD:
+    """Neural Voice Activity Detector powered by Silero VAD v5 ONNX."""
+
+    def __init__(
+        self,
+        sample_rate: int = 16000,
+        speech_prob_threshold: float = 0.45,
+        min_speech_chunks: int = 3,
+        max_silence_chunks: int = 15,
+        pre_roll_chunks: int = 6,
+        model_path: Optional[Path | str] = None,
+    ) -> None:
+        self.sample_rate = 16000 if sample_rate not in (8000, 16000) else sample_rate
+        self.speech_prob_threshold = speech_prob_threshold
+        self.min_speech_chunks = min_speech_chunks
+        self.max_silence_chunks = max_silence_chunks
+        self.pre_roll_chunks = pre_roll_chunks
+
+        self._window_samples = 512 if self.sample_rate == 16000 else 256
+        self._context_samples = 64 if self.sample_rate == 16000 else 32
+        self._session = None
+        self._is_ready = False
+        self._last_probability: float = 0.0
+
+        self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._context = np.zeros(self._context_samples, dtype=np.float32)
+        self._sr_tensor = np.array(self.sample_rate, dtype=np.int64)
+        self._pending = np.empty(0, dtype=np.float32)
+
+        self._speech_chunks = 0
+        self._silence_chunks = 0
+        self._is_speaking = False
+        self._pre_roll: deque[np.ndarray] = deque(maxlen=max(0, pre_roll_chunks))
+        self._onset_buffer: List[np.ndarray] = []
+        self._segment_buffer: List[np.ndarray] = []
+        self._segment_start: float = 0.0
+
+        self._load_session(model_path)
+
+    def _load_session(self, model_path: Optional[Path | str]) -> None:
+        resolved = _resolve_silero_model_path(model_path)
+        if resolved is None:
+            logger.info("Silero VAD ONNX model not found; energy VAD fallback will be used.")
+            return
+        try:
+            import onnxruntime as ort
+
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 1
+            opts.inter_op_num_threads = 1
+            self._session = ort.InferenceSession(str(resolved), sess_options=opts)
+            self._is_ready = True
+            logger.info("Initialized Silero ONNX VAD (%s).", resolved)
+        except Exception as exc:
+            logger.warning("Could not initialize Silero ONNX VAD (%s); using energy fallback.", exc)
+            self._session = None
+            self._is_ready = False
+
+    @property
+    def is_ready(self) -> bool:
+        return self._is_ready
+
+    @property
+    def is_speaking(self) -> bool:
+        return self._is_speaking
+
+    @property
+    def last_probability(self) -> float:
+        return self._last_probability
+
+    def _infer_window_prob(self, window: np.ndarray) -> float:
+        """Score a 512-sample (32 ms) speech frame with Silero v5 ONNX."""
+        if not self._is_ready or self._session is None:
+            return 0.0
+        inp = np.concatenate([self._context, window]).astype(np.float32)[None, :]
+        self._context = window[-self._context_samples :].copy()
+        out, next_state = self._session.run(
+            None,
+            {"input": inp, "state": self._state, "sr": self._sr_tensor},
+        )
+        self._state = next_state
+        prob = float(out[0][0])
+        self._last_probability = prob
+        return prob
+
+    def process_chunk(self, chunk: AudioChunk) -> Optional[SpeechSegment]:
+        """Buffer incoming AudioChunk samples, run Silero ONNX windows, emit SpeechSegment."""
+        if not self._is_ready or chunk.samples.size == 0:
+            return None
+
+        self._pending = np.concatenate([self._pending, chunk.samples.astype(np.float32)])
+        completed_segment: Optional[SpeechSegment] = None
+
+        while len(self._pending) >= self._window_samples:
+            window = self._pending[: self._window_samples]
+            self._pending = self._pending[self._window_samples :]
+
+            prob = self._infer_window_prob(window)
+            is_speech = prob >= self.speech_prob_threshold
+
+            if is_speech:
+                self._speech_chunks += 1
+                self._silence_chunks = 0
+                if not self._is_speaking:
+                    self._onset_buffer.append(window)
+                    if self._speech_chunks >= self.min_speech_chunks:
+                        self._is_speaking = True
+                        self._segment_start = chunk.timestamp
+                        self._segment_buffer = list(self._pre_roll) + self._onset_buffer
+                        self._pre_roll.clear()
+                        self._onset_buffer = []
+                else:
+                    self._segment_buffer.append(window)
+            else:
+                if self._is_speaking:
+                    self._silence_chunks += 1
+                    self._segment_buffer.append(window)
+                    if self._silence_chunks >= self.max_silence_chunks:
+                        completed_segment = SpeechSegment(
+                            samples=np.concatenate(self._segment_buffer),
+                            sample_rate=self.sample_rate,
+                            start_time=self._segment_start,
+                            end_time=chunk.timestamp,
+                        )
+                        self._is_speaking = False
+                        self._speech_chunks = 0
+                        self._silence_chunks = 0
+                        self._segment_buffer = []
+                else:
+                    if self._onset_buffer:
+                        self._pre_roll.extend(self._onset_buffer)
+                        self._onset_buffer = []
+                    self._pre_roll.append(window)
+                    self._speech_chunks = max(0, self._speech_chunks - 1)
+
+        return completed_segment
+
+    def reset(self) -> None:
+        self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._context = np.zeros(self._context_samples, dtype=np.float32)
+        self._pending = np.empty(0, dtype=np.float32)
+        self._speech_chunks = 0
+        self._silence_chunks = 0
+        self._is_speaking = False
+        self._pre_roll.clear()
+        self._onset_buffer = []
+        self._segment_buffer = []
+
+
+# ---------------------------------------------------------------------------
 # Audio Capture Thread
 # ---------------------------------------------------------------------------
 
@@ -316,17 +490,67 @@ class VADPipeline:
         sample_rate: int = 16000,
         device: Optional[int] = None,
         vad_kwargs: Optional[dict] = None,
+        silero_model_path: Optional[Path | str] = None,
     ) -> None:
+        cfg = dict(vad_kwargs or {})
+        use_neural = bool(cfg.pop("use_neural_vad", True))
+        prob_thresh = float(cfg.pop("speech_prob_threshold", 0.45))
+        self.mic_gain: float = max(0.5, float(cfg.pop("mic_gain", 1.0)))
+
         self._capture = AudioCaptureModule(sample_rate=sample_rate, device=device)
-        self._vad = AdaptiveEnergyVAD(sample_rate=sample_rate, **(vad_kwargs or {}))
+        self._energy_vad = AdaptiveEnergyVAD(sample_rate=sample_rate, **cfg)
+        self._neural_vad: Optional[SileroOnnxVAD] = (
+            SileroOnnxVAD(
+                sample_rate=sample_rate,
+                speech_prob_threshold=prob_thresh,
+                model_path=silero_model_path,
+            )
+            if use_neural
+            else None
+        )
+        self._vad = (
+            self._neural_vad
+            if (self._neural_vad is not None and self._neural_vad.is_ready)
+            else self._energy_vad
+        )
         self._segments: queue.Queue[SpeechSegment] = queue.Queue()
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         self._ready_event = threading.Event()
+        self._audio_level: float = 0.0
+        self._speech_prob: float = 0.0
 
     @property
     def is_available(self) -> bool:
         return self._capture.is_available
+
+    @property
+    def is_neural(self) -> bool:
+        return self._vad is self._neural_vad
+
+    @property
+    def audio_level(self) -> float:
+        """Normalized live microphone VU level in [0.0, 1.0]."""
+        return self._audio_level
+
+    @property
+    def speech_prob(self) -> float:
+        """Latest speech probability (Silero) or 1.0/0.0 speaking indicator."""
+        return self._speech_prob
+
+    def update_vad_settings(
+        self,
+        mic_gain: Optional[float] = None,
+        speech_prob_threshold: Optional[float] = None,
+        speech_threshold_factor: Optional[float] = None,
+    ) -> None:
+        """Apply live calibrated mic gain and threshold updates."""
+        if mic_gain is not None:
+            self.mic_gain = max(0.5, min(20.0, float(mic_gain)))
+        if speech_prob_threshold is not None and self._neural_vad is not None:
+            self._neural_vad.speech_prob_threshold = max(0.1, min(0.95, float(speech_prob_threshold)))
+        if speech_threshold_factor is not None:
+            self._energy_vad.speech_threshold_factor = max(1.5, min(8.0, float(speech_threshold_factor)))
 
     def _run(self) -> None:
         started = self._capture.start()
@@ -339,7 +563,21 @@ class VADPipeline:
                 chunk = self._capture.get_chunk(timeout=0.05)
                 if chunk is None:
                     continue
+                if self.mic_gain != 1.0:
+                    scaled = np.clip(chunk.samples * self.mic_gain, -1.0, 1.0).astype(np.float32)
+                    chunk = AudioChunk(
+                        samples=scaled,
+                        sample_rate=chunk.sample_rate,
+                        timestamp=chunk.timestamp,
+                    )
+                rms = float(np.sqrt(np.mean(chunk.samples ** 2)))
+                inst_level = min(1.0, rms * 12.0)
+                self._audio_level = 0.65 * self._audio_level + 0.35 * inst_level
                 segment = self._vad.process_chunk(chunk)
+                if self.is_neural:
+                    self._speech_prob = float(self._neural_vad.last_probability)
+                else:
+                    self._speech_prob = 1.0 if self._vad.is_speaking else 0.0
                 if segment is not None:
                     self._segments.put(segment)
         except Exception as exc:

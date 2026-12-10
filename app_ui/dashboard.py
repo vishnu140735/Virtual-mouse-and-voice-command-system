@@ -54,6 +54,7 @@ class DashboardState:
     gesture_label: str = "none"
     hold_progress: float = 0.0
     audio_mode: str = "idle"
+    audio_level: float = 0.0
     active_app: str = "Default"
     confirm_action: Optional[str] = None
     confirm_deadline: Optional[float] = None
@@ -103,6 +104,10 @@ class BentoDashboard:
         with self._lock:
             self._state.audio_mode = mode
 
+    def set_audio_level(self, level: float) -> None:
+        with self._lock:
+            self._state.audio_level = max(0.0, min(1.0, float(level)))
+
     def set_active_app(self, app_name: str) -> None:
         with self._lock:
             self._state.active_app = app_name or "Default"
@@ -147,6 +152,7 @@ class BentoDashboard:
                 "gesture_label": self._state.gesture_label,
                 "hold_progress": self._state.hold_progress,
                 "audio_mode": self._state.audio_mode,
+                "audio_level": self._state.audio_level,
                 "active_app": self._state.active_app,
                 "confirm_action": confirm_act,
                 "confirm_remaining_sec": confirm_rem,
@@ -288,6 +294,18 @@ class BentoDashboard:
             btn.pack(side="left", padx=(0, 6))
             mode_buttons[mode_name] = btn
 
+        mic_row = tk.Frame(status_card, bg=BENTO_THEME["card_bg"])
+        mic_row.pack(fill="x", pady=(8, 0))
+        tk.Label(
+            mic_row,
+            text="Mic",
+            bg=BENTO_THEME["card_bg"],
+            fg=BENTO_THEME["text_secondary"],
+            font=("Segoe UI", 8),
+        ).pack(side="left", padx=(0, 6))
+        mic_vu_bar = ttk.Progressbar(mic_row, length=160, mode="determinate", maximum=100)
+        mic_vu_bar.pack(side="left", fill="x", expand=True)
+
         safety_card = _make_card("safety_card", "Context & Safety Gate")
         app_label = tk.Label(
             safety_card,
@@ -407,6 +425,7 @@ class BentoDashboard:
 
             gesture_detail.configure(text=f"Gesture: {snap['gesture_label']}")
             hold_bar["value"] = int(snap["hold_progress"] * 100)
+            mic_vu_bar["value"] = int(snap["audio_level"] * 100)
 
             cur_mode = snap["audio_mode"]
             for m_name, btn in mode_buttons.items():

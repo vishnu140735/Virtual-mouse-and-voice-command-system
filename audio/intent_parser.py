@@ -127,7 +127,7 @@ _GRAMMAR: list[tuple[str, CommandAction, dict]] = [
 # Sort longest-first so more specific phrases match before substrings
 _GRAMMAR.sort(key=lambda x: len(x[0]), reverse=True)
 
-_OPEN_APP_RE = re.compile(r"\b(?:open|launch)\s+([a-z0-9._-]+)")
+_OPEN_APP_RE = re.compile(r"\b(?:open|launch)\s+([a-z0-9._-]+(?:\s+[a-z0-9._-]+){0,2})")
 
 
 def _match_grammar(

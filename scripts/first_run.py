@@ -43,6 +43,12 @@ VOSK_MODEL_URL = (
 WHISPER_MODEL_NAME = "faster-whisper-tiny"
 WHISPER_MODEL_DIR = MODELS_DIR / WHISPER_MODEL_NAME
 
+SILERO_VAD_NAME = "silero_vad.onnx"
+SILERO_VAD_PATH = MODELS_DIR / SILERO_VAD_NAME
+SILERO_VAD_URL = (
+    "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx"
+)
+
 
 def download_hand_landmarker_model(force: bool = False) -> Path:
     """Download MediaPipe hand_landmarker.task if not already present."""
@@ -111,6 +117,22 @@ def download_whisper_model(force: bool = False) -> Path:
     return WHISPER_MODEL_DIR
 
 
+def download_silero_vad_model(force: bool = False) -> Path:
+    """Download the Silero VAD ONNX model (~2.2 MB) if not already present."""
+    if SILERO_VAD_PATH.exists() and not force:
+        logger.info("Silero VAD model already present: %s", SILERO_VAD_PATH)
+        return SILERO_VAD_PATH
+
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    logger.info("Downloading Silero VAD ONNX model from %s", SILERO_VAD_URL)
+    try:
+        urllib.request.urlretrieve(SILERO_VAD_URL, SILERO_VAD_PATH)
+        logger.info("Silero VAD model ready: %s", SILERO_VAD_PATH)
+    except Exception as exc:
+        logger.warning("Could not download Silero VAD model (%s); energy VAD fallback active.", exc)
+    return SILERO_VAD_PATH
+
+
 def patch_model_paths() -> None:
     """Write a path config file so runtime modules use the APPDATA model paths."""
     config_dir = APP_DATA / "VirtualMouse"
@@ -122,6 +144,7 @@ def patch_model_paths() -> None:
                 "hand_landmarker_path": str(HAND_LANDMARKER_PATH),
                 "vosk_model_path": str(VOSK_MODEL_DIR),
                 "whisper_model_path": str(WHISPER_MODEL_DIR),
+                "silero_vad_path": str(SILERO_VAD_PATH),
                 "models_dir": str(MODELS_DIR),
             },
             indent=2,
@@ -136,6 +159,7 @@ def run(force: bool = False) -> None:
     download_hand_landmarker_model(force=force)
     download_vosk_model(force=force)
     download_whisper_model(force=force)
+    download_silero_vad_model(force=force)
     patch_model_paths()
     logger.info("First-run setup complete.")
 
