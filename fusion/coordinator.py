@@ -84,7 +84,7 @@ class SystemConfig:
     # Fusion & App Control
     audio_suppression_sec: float = 0.20
     confirm_timeout_sec: float = 4.0
-    scroll_speed_factor: float = 1.0
+    scroll_speed_factor: float = 40.0
     dry_run: bool = False
 
     # Display
@@ -147,7 +147,7 @@ class SystemConfig:
             whisper_cache_dir=str(models.get("whisper_cache_dir", "models/whisper")),
             audio_suppression_sec=float(fusion.get("audio_command_suppression_sec", 0.20)),
             confirm_timeout_sec=float(app_ctrl.get("confirm_timeout_sec", 4.0)),
-            scroll_speed_factor=float(app_ctrl.get("scroll_speed_factor", 1.0)),
+            scroll_speed_factor=float(app_ctrl.get("scroll_speed_factor", 40.0)),
             show_debug_window=bool(display.get("show_debug_window", True)),
             enable_evaluation=bool(evaluation.get("enabled", True)),
             eval_log_path=str(evaluation.get("log_path", "logs/eval.jsonl")),
@@ -220,10 +220,16 @@ class ThreadCoordinator:
             device=self.config.audio_device,
             vad_kwargs=raw_audio.get("vad"),
         )
+        extra_phrases = []
+        for triggers in (_build_mode_triggers(raw_audio) or {}).values():
+            extra_phrases.extend(triggers)
+        for p in (raw_app.get("confirm_phrases") or []) + (raw_app.get("cancel_phrases") or []):
+            extra_phrases.append("yes" if p is True else ("no" if p is False else str(p).lower()))
         self._intent_parser = VoskIntentParser(
             model_path=Path(self.config.vosk_model_path),
             min_confidence=self.config.min_command_confidence,
             custom_grammar=raw_audio.get("command_grammar") or None,
+            extra_phrases=extra_phrases or None,
         )
         self._dictation_engine = DictationEngine(
             model_size=self.config.whisper_model_size,

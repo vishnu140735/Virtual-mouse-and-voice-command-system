@@ -201,13 +201,12 @@ class AdaptiveGestureClassifier:
 
         self._pinch_start_time = None
 
-        # 3. Three-finger (Index + Middle + Ring extended, Pinky & Thumb folded) -> Scroll Up/Down
+        # 3. Three-finger (Index + Middle + Ring extended, Pinky folded) -> Scroll Up/Down
         if (
             fingers["index"]
             and fingers["middle"]
             and fingers["ring"]
             and not fingers["pinky"]
-            and not fingers["thumb"]
         ):
             self._prev_volume_y = None
             cur_y = pointer_xy[1]
@@ -215,10 +214,11 @@ class AdaptiveGestureClassifier:
                 self._prev_scroll_y = cur_y
                 return GesturePrediction(GestureType.NONE, 0.70, pointer_xy, features)
             dy = cur_y - self._prev_scroll_y
-            self._prev_scroll_y = cur_y
             if dy < -self.scroll_motion_thresh:
+                self._prev_scroll_y = cur_y
                 return GesturePrediction(GestureType.SCROLL_UP, 0.90, pointer_xy, features)
             if dy > self.scroll_motion_thresh:
+                self._prev_scroll_y = cur_y
                 return GesturePrediction(GestureType.SCROLL_DOWN, 0.90, pointer_xy, features)
             return GesturePrediction(GestureType.NONE, 0.70, pointer_xy, features)
 
@@ -237,10 +237,11 @@ class AdaptiveGestureClassifier:
                 self._prev_volume_y = cur_y
                 return GesturePrediction(GestureType.NONE, 0.70, pointer_xy, features)
             dy = cur_y - self._prev_volume_y
-            self._prev_volume_y = cur_y
             if dy < -self.volume_motion_thresh:
+                self._prev_volume_y = cur_y
                 return GesturePrediction(GestureType.VOLUME_UP, 0.90, pointer_xy, features)
             if dy > self.volume_motion_thresh:
+                self._prev_volume_y = cur_y
                 return GesturePrediction(GestureType.VOLUME_DOWN, 0.90, pointer_xy, features)
             return GesturePrediction(GestureType.NONE, 0.70, pointer_xy, features)
 

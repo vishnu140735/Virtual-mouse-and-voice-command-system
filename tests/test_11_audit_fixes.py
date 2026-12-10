@@ -265,3 +265,33 @@ def test_normalize_speech_samples_boosts_quiet_speech_only():
 
     loud_speech = np.full(1600, 0.6, dtype=np.float32)
     assert np.allclose(normalize_speech_samples(loud_speech), loud_speech)
+
+
+def test_three_finger_scroll_accumulates_steady_motion_with_relaxed_thumb():
+    from tests.test_16_ux_gestures import _base_pts, _make_hand
+    from vision.gesture_classifier import AdaptiveGestureClassifier, GestureType
+    from vision.landmarks import INDEX_TIP, MIDDLE_TIP, RING_TIP, THUMB_TIP
+
+    def _hand(dy: float):
+        pts = _base_pts(dy=dy)
+        pts[THUMB_TIP] = (0.35, 0.60 + dy, 0.0)  # thumb relaxed outward
+        pts[INDEX_TIP] = (0.45, 0.35 + dy, 0.0)
+        pts[MIDDLE_TIP] = (0.50, 0.32 + dy, 0.0)
+        pts[RING_TIP] = (0.55, 0.35 + dy, 0.0)
+        return _make_hand(pts)
+
+    clf = AdaptiveGestureClassifier(scroll_motion_thresh=0.015)
+    assert clf.predict(_hand(0.0), now=1.0).gesture == GestureType.NONE
+    # Small increments (0.006 per frame < 0.015) accumulate across frames
+    assert clf.predict(_hand(-0.006), now=1.03).gesture == GestureType.NONE
+    assert clf.predict(_hand(-0.012), now=1.06).gesture == GestureType.NONE
+    assert clf.predict(_hand(-0.018), now=1.09).gesture == GestureType.SCROLL_UP
+
+
+def test_vosk_grammar_includes_commands_triggers_and_unk():
+    import json
+    from audio.intent_parser import VoskIntentParser
+
+    parser = VoskIntentParser(model_path=Path("nonexistent_model_dir"))
+    words = set(json.loads(parser._grammar_json))
+    assert {"scroll up", "scroll down", "command mode", "dictation mode", "[unk]"}.issubset(words)

@@ -31,7 +31,7 @@ class AudioMode(str, Enum):
 # Voice trigger words for each mode (lowercase, stripped)
 _TRIGGERS: dict[AudioMode, list[str]] = {
     AudioMode.COMMAND:   ["command mode", "command", "hey mouse"],
-    AudioMode.DICTATION: ["type mode", "dictation mode", "start typing", "type"],
+    AudioMode.DICTATION: ["type mode", "dictation mode", "dictation", "start typing", "type"],
     AudioMode.IDLE:      ["stop listening", "sleep", "pause mouse", "idle"],
 }
 

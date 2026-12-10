@@ -223,6 +223,7 @@ class VoskIntentParser:
         model_path: Optional[Path] = None,
         min_confidence: float = 0.60,
         custom_grammar: Optional[List[Dict[str, Any]]] = None,
+        extra_phrases: Optional[List[str]] = None,
     ) -> None:
         self._model_path = self._resolve_model_path(model_path or MODEL_DIR)
         self.min_confidence = min_confidence
@@ -231,10 +232,29 @@ class VoskIntentParser:
             if custom_grammar
             else _GRAMMAR
         )
+        self._extra_phrases = list(extra_phrases or [])
+        self._grammar_json = self._build_vosk_grammar_json()
         self._model: Optional[object] = None
         self._recogniser: Optional[object] = None
         self._vosk_ready = False
         self._load_model()
+
+    def _build_vosk_grammar_json(self) -> str:
+        """Build JSON phrase list so Vosk constrains decoding to valid commands & triggers."""
+        default_triggers = [
+            "command mode", "hey mouse", "type mode", "dictation mode",
+            "dictation", "start typing", "stop listening", "sleep", "pause mouse", "idle",
+            "yes", "confirm", "do it", "proceed", "ok", "yeah", "yep",
+            "no", "cancel", "stop", "abort", "nope", "never mind",
+            "open chrome", "open edge", "open notepad", "open code",
+            "open explorer", "open calculator", "open terminal", "open spotify",
+            "launch chrome", "launch notepad", "launch code",
+        ]
+        phrases = {phrase for phrase, _, _ in self._grammar}
+        phrases.update(p.strip().lower() for p in default_triggers if p.strip())
+        phrases.update(p.strip().lower() for p in self._extra_phrases if str(p).strip())
+        phrases.add("[unk]")
+        return json.dumps(sorted(phrases))
 
     @staticmethod
     def _resolve_model_path(preferred: Path) -> Path:
@@ -274,7 +294,14 @@ class VoskIntentParser:
             self._recogniser is None
             or getattr(self._recogniser, "_sr", None) != sample_rate
         ):
-            self._recogniser = KaldiRecognizer(self._model, float(sample_rate))
+            grammar_json = getattr(self, "_grammar_json", None)
+            try:
+                if grammar_json:
+                    self._recogniser = KaldiRecognizer(self._model, float(sample_rate), grammar_json)
+                else:
+                    self._recogniser = KaldiRecognizer(self._model, float(sample_rate))
+            except TypeError:
+                self._recogniser = KaldiRecognizer(self._model, float(sample_rate))
             self._recogniser._sr = sample_rate
         return self._recogniser
 
@@ -288,7 +315,8 @@ class VoskIntentParser:
             pcm_int16 = (samples * 32767).clip(-32768, 32767).astype(np.int16)
             rec.AcceptWaveform(pcm_int16.tobytes())
             result = json.loads(rec.FinalResult())
-            return result.get("text", "").strip()
+            raw = result.get("text", "")
+            return " ".join(tok for tok in raw.split() if tok != "[unk]").strip()
         except Exception as exc:
             logger.warning("Vosk transcription error: %s", exc)
             return ""

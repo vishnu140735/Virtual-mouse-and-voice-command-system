@@ -65,6 +65,7 @@ audio:
     dictation:
       - type mode
       - dictation mode
+      - dictation
       - start typing
       - type
     idle:
@@ -177,7 +178,8 @@ fusion:
   audio_command_suppression_sec: 0.20
 
 app_control:
-  scroll_speed_factor: 1.0
+  # Windows MOUSEEVENTF_WHEEL uses 120 units per wheel notch; 40 units/line -> 120 for 3 lines
+  scroll_speed_factor: 40.0
   confirm_timeout_sec: 4.0
   always_confirm_actions:
     - close_window
